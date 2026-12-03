@@ -26,6 +26,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "inferno.h"
 #include "game.h"
 #include "screens.h"
+#include "args.h"
 #include "gauges.h"
 #include "physics.h"
 #include "dxxerror.h"
@@ -4190,8 +4191,11 @@ void draw_hud()
 		// Show HUD names
 		show_HUD_names();
 
-		// Show observer interface.
-		observer_show_kill_list();
+		// Show observer interface, unless the watch app is showing its own over the game
+		if (GameArg.MplWatch && GameArg.MplWatchControl > 0)
+			Observer_message_y_start = 49;
+		else
+			observer_show_kill_list();
 
 		// Show game messages
 		HUD_render_message_frame();
