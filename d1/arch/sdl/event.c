@@ -191,6 +191,13 @@ void event_process(void)
 
 void event_toggle_focus(int activate_focus)
 {
+	// Watch mode: the mouse is the viewer's, for the watch app's overlay; never grab or hide it
+	if (GameArg.MplWatch)
+	{
+		SDL_WM_GrabInput(SDL_GRAB_OFF);
+		mouse_toggle_cursor(1);
+		return;
+	}
 	if (activate_focus && GameCfg.Grabinput)
 		SDL_WM_GrabInput(SDL_GRAB_ON);
 	else
