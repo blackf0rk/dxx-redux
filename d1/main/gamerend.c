@@ -465,6 +465,17 @@ void update_cockpits();
 //render a frame for the game
 void game_render_frame_mono(int flip)
 {
+	if (GameArg.MplWatch && GameArg.MplWatchControl > 0)
+	{
+		// Under the watch app, which draws its own HUD: the view only, full screen (a borrowed pilot may fly
+		// with the cockpit or the status bar), no gauges, messages or reticle
+		if (PlayerCfg.CurrentCockpitMode != CM_FULL_SCREEN)
+			select_cockpit(CM_FULL_SCREEN);
+		gr_set_current_canvas(&Screen_3d_window);
+		render_frame(0);
+		return;
+	}
+
 	gr_set_current_canvas(&Screen_3d_window);
 	
 	render_frame(0);
