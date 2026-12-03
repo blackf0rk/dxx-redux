@@ -585,6 +585,7 @@ static void ctl_send_state(void)
 			putf(&b, ",\"kills\":%d", Players[i].net_kills_total);
 			putf(&b, ",\"deaths\":%d", Players[i].net_killed_total);
 			putf(&b, ",\"team\":%d", (Game_mode & GM_TEAM) ? get_team(i) : -1);
+			putf(&b, ",\"color\":%d", (Game_mode & GM_TEAM) ? get_color_for_team(get_team(i)) : Netgame.players[i].color);
 			putf(&b, ",\"playing\":%d}", Players[i].connected == CONNECT_PLAYING ? 1 : 0);
 		}
 		put(&b, "]");
