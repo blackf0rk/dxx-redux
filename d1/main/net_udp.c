@@ -187,6 +187,9 @@ UDP_netgame_info_lite Active_udp_games[UDP_MAX_NETGAMES];
 int num_active_udp_games = 0;
 int num_active_udp_changed = 0;
 static int UDP_Socket[3] = { -1, -1, -1 };
+#ifdef _WIN32
+static int udp_wsa_up = 0; // net_udp_init's Winsock reference, given back by net_udp_close
+#endif
 static char UDP_MyPort[6] = "";
 struct _sockaddr GBcast; // global Broadcast address clients and hosts will use for lite_info exchange over LAN
 #ifdef IPv6
@@ -1649,9 +1652,15 @@ void net_udp_init()
 	WORD wVersionRequested;
 	WSADATA wsaData;
 	wVersionRequested = MAKEWORD(2, 2);
-	WSACleanup();
-	if (WSAStartup( wVersionRequested, &wsaData))
-		nm_messagebox( TXT_ERROR, 1, TXT_OK, "Cannot init Winsock!"); // no break here... game will fail at socket creation anyways...
+	// One reference of our own: a blind WSACleanup here (or a second one in net_udp_close) could drop someone
+	// else's, which closes every socket in the process (the watch mode's control socket)
+	if (!udp_wsa_up)
+	{
+		if (WSAStartup( wVersionRequested, &wsaData))
+			nm_messagebox( TXT_ERROR, 1, TXT_OK, "Cannot init Winsock!"); // no break here... game will fail at socket creation anyways...
+		else
+			udp_wsa_up = 1;
+	}
 }
 #endif
 
@@ -1685,7 +1694,11 @@ void net_udp_init()
 void net_udp_close()
 {
 #ifdef _WIN32
-	WSACleanup();
+	if (udp_wsa_up)
+	{
+		WSACleanup();
+		udp_wsa_up = 0;
+	}
 #endif
 
 	if( UDP_Socket[0] != -1 )
