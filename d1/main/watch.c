@@ -31,6 +31,7 @@
 #include "watch.h"
 #include "screens.h"
 #include "config.h"
+#include <SDL.h>
 
 // From net_udp.c
 extern UDP_netgame_info_lite Active_udp_games[UDP_MAX_NETGAMES];
@@ -635,6 +636,24 @@ static void ctl_join(const char *where)
 		scan();
 }
 
+// Keys the app may press for the viewer: flying ones, not ones that open menus, chat or anything else
+static int flying_key(int code)
+{
+	if (code <= 0 || code > 255 || key_properties[code].sym == -1)
+		return 0;
+	if (code >= KEY_1 && code <= KEY_0) // the app's own (follow a pilot)
+		return 0;
+	if ((code >= KEY_F1 && code <= KEY_F10) || code == KEY_F11 || code == KEY_F12)
+		return 0;
+	switch (code)
+	{
+		case KEY_ESC: case KEY_TAB: case KEY_T: case KEY_ENTER: case KEY_PADENTER: case KEY_BACKSP:
+		case KEY_PAUSE: case KEY_PRINT_SCREEN: case KEY_DELETE:
+			return 0;
+	}
+	return 1;
+}
+
 static void ctl_command(char *cmd)
 {
 	int len = (int)strlen(cmd);
@@ -672,6 +691,22 @@ static void ctl_command(char *cmd)
 		{
 			Ctl.want_w = w;
 			Ctl.want_h = h;
+		}
+	}
+	else if (!strncmp(cmd, "key ", 4))
+	{
+		int code = 0, down = 0;
+
+		if (sscanf(cmd + 4, "%d %d", &code, &down) == 2 && flying_key(code))
+		{
+			// Into the game's own input, as if typed in its window (the app's overlay has the keyboard)
+			SDL_Event e;
+
+			memset(&e, 0, sizeof(e));
+			e.type = down ? SDL_KEYDOWN : SDL_KEYUP;
+			e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
+			e.key.keysym.sym = key_properties[code].sym;
+			SDL_PushEvent(&e);
 		}
 	}
 	else if (!strncmp(cmd, "join ", 5))
