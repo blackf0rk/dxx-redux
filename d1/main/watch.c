@@ -29,6 +29,8 @@
 #include "vers_id.h"
 #include "physfsx.h"
 #include "watch.h"
+#include "screens.h"
+#include "config.h"
 
 // From net_udp.c
 extern UDP_netgame_info_lite Active_udp_games[UDP_MAX_NETGAMES];
@@ -417,6 +419,7 @@ static void watch_poll(void)
  *   follow <n>     follow player n           free         fly free
  *   view first     first-person view         view third   third-person view
  *   join <host[:port]>  watch that game      rescan       look for games again
+ *   size <w> <h>   draw at this size (the app's stage, when the game sits inside the app's window)
  *   quit
  * Only 127.0.0.1 is used, both ways, and commands from anywhere else are ignored.
  */
@@ -441,6 +444,7 @@ static struct
 	struct sockaddr_in app;
 	fix64 last_sent;
 	int close_game; // a command asked to leave the game; done from the game's own event
+	int want_w, want_h; // a size asked for, applied between frames
 } Ctl;
 
 static void ctl_open(void)
@@ -650,6 +654,16 @@ static void ctl_command(char *cmd)
 			init_cockpit();
 		}
 	}
+	else if (!strncmp(cmd, "size ", 5))
+	{
+		int w = 0, h = 0;
+
+		if (sscanf(cmd + 5, "%d %d", &w, &h) == 2 && w >= 320 && h >= 200 && w <= 7680 && h <= 4320)
+		{
+			Ctl.want_w = w;
+			Ctl.want_h = h;
+		}
+	}
 	else if (!strncmp(cmd, "join ", 5))
 		ctl_join(cmd + 5);
 	else if (!strcmp(cmd, "rescan"))
@@ -668,6 +682,47 @@ static void ctl_command(char *cmd)
 		if (Game_wind)
 			Ctl.close_game = 1;
 	}
+}
+
+static int gcd_of(int a, int b)
+{
+	while (b)
+	{
+		int t = a % b;
+		a = b;
+		b = t;
+	}
+	return a ? a : 1;
+}
+
+// Draws at the size the app asked for, as the options menu does when the resolution changes
+static void apply_size(void)
+{
+	u_int32_t mode;
+	int w = Ctl.want_w, h = Ctl.want_h, g;
+
+	Ctl.want_w = Ctl.want_h = 0;
+	if (!w || !h)
+		return;
+	mode = SM(w, h);
+	if (mode == Game_screen_mode)
+		return;
+	g = gcd_of(w, h);
+	GameCfg.AspectY = w / g;
+	GameCfg.AspectX = h / g;
+	GameCfg.ResolutionX = w;
+	GameCfg.ResolutionY = h;
+	gr_set_mode(mode);
+	Game_screen_mode = mode;
+	if (Game_wind)
+	{
+		d_event event;
+
+		WINDOW_SEND_EVENT(Game_wind, EVENT_WINDOW_ACTIVATED);
+		WINDOW_SEND_EVENT(Game_wind, EVENT_WINDOW_DEACTIVATED);
+		WINDOW_SEND_EVENT(Game_wind, EVENT_WINDOW_ACTIVATED);
+	}
+	game_init_render_buffers(w, h);
 }
 
 // Sends the state now and then, and runs the app's commands
@@ -705,6 +760,7 @@ static void ctl_tick(void)
 void watch_frame(void)
 {
 	ctl_tick();
+	apply_size();
 	if (Ctl.close_game && Game_wind)
 	{
 		Ctl.close_game = 0;
@@ -727,6 +783,7 @@ static int watch_handler(newmenu *menu, d_event *event, void *userdata)
 				return -2;
 			watch_poll();
 			ctl_tick();
+			apply_size();
 			Ctl.close_game = 0;
 			break;
 		case EVENT_WINDOW_CLOSE:

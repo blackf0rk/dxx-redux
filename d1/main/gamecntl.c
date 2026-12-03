@@ -509,7 +509,9 @@ int HandleSystemKey(int key)
 #ifdef USE_UDP
 				if (GameArg.MplWatch && (Game_mode & GM_MULTI))
 				{
-					watch_game_menu();
+					// With the watch app, Esc is the app's (its overlay has the keys); no menu of our own
+					if (GameArg.MplWatchControl <= 0)
+						watch_game_menu();
 					return 1;
 				}
 #endif

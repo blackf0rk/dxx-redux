@@ -195,7 +195,7 @@ int standard_handler(d_event *event)
 		if (!wind)
 			return 0;
 	
-		if (wind == Game_wind)
+		if (wind == Game_wind && !GameArg.MplWatch) // watching: just go
 		{
 			int choice;
 			Quitting = 0;
