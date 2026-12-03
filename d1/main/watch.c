@@ -188,8 +188,12 @@ static int open_network(void)
 
 static void ask_for_games(void)
 {
+	// A game named on the command line or by the app: that game only
 	if (Watch.have_direct)
+	{
 		net_udp_request_game_info(Watch.direct, 1);
+		return;
+	}
 	net_udp_request_game_info(GBcast, 1);
 #ifdef USE_TRACKER
 	udp_tracker_reqgames();
@@ -404,6 +408,309 @@ static void watch_poll(void)
 	}
 }
 
+
+/* ---------- The watch app's control channel (-watch_control <port>) ----------
+ *
+ * The app listens on 127.0.0.1:<port>. A few times a second the game sends it one line of JSON saying what's on
+ * screen (phase, status lines, the game, the players and their scores, who's being followed); the app sends back
+ * one-line commands:
+ *   follow <n>     follow player n           free         fly free
+ *   view first     first-person view         view third   third-person view
+ *   join <host[:port]>  watch that game      rescan       look for games again
+ *   quit
+ * Only 127.0.0.1 is used, both ways, and commands from anywhere else are ignored.
+ */
+
+#ifdef _WIN32
+typedef SOCKET ctl_socket;
+#define CTL_BAD INVALID_SOCKET
+#define ctl_close_socket closesocket
+#else
+#include <fcntl.h>
+typedef int ctl_socket;
+#define CTL_BAD (-1)
+#define ctl_close_socket close
+#endif
+
+#define CTL_INTERVAL (F1_0/4)
+
+static struct
+{
+	int open;
+	ctl_socket sock;
+	struct sockaddr_in app;
+	fix64 last_sent;
+	int close_game; // a command asked to leave the game; done from the game's own event
+} Ctl;
+
+static void ctl_open(void)
+{
+	struct sockaddr_in me;
+#ifdef _WIN32
+	WSADATA wsa;
+	u_long nonblocking = 1;
+#endif
+
+	if (Ctl.open || GameArg.MplWatchControl <= 0 || GameArg.MplWatchControl > 65535)
+		return;
+#ifdef _WIN32
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+		return;
+#endif
+	Ctl.sock = socket(AF_INET, SOCK_DGRAM, 0);
+	if (Ctl.sock == CTL_BAD)
+		return;
+	memset(&me, 0, sizeof(me));
+	me.sin_family = AF_INET;
+	me.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	me.sin_port = 0;
+	if (bind(Ctl.sock, (struct sockaddr *)&me, sizeof(me)) != 0)
+	{
+		ctl_close_socket(Ctl.sock);
+		return;
+	}
+#ifdef _WIN32
+	ioctlsocket(Ctl.sock, FIONBIO, &nonblocking);
+#else
+	fcntl(Ctl.sock, F_SETFL, fcntl(Ctl.sock, F_GETFL, 0) | O_NONBLOCK);
+#endif
+	memset(&Ctl.app, 0, sizeof(Ctl.app));
+	Ctl.app.sin_family = AF_INET;
+	Ctl.app.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	Ctl.app.sin_port = htons((unsigned short)GameArg.MplWatchControl);
+	Ctl.open = 1;
+}
+
+typedef struct ctl_buf
+{
+	char s[4096];
+	int n;
+} ctl_buf;
+
+static void put(ctl_buf *b, const char *text)
+{
+	int len = (int)strlen(text);
+
+	if (b->n + len >= (int)sizeof(b->s))
+		return;
+	memcpy(b->s + b->n, text, len);
+	b->n += len;
+	b->s[b->n] = 0;
+}
+
+static void putf(ctl_buf *b, const char *fmt, int value)
+{
+	char text[32];
+
+	snprintf(text, sizeof(text), fmt, value);
+	put(b, text);
+}
+
+// A JSON string: the game's text is ASCII plus Latin-1, so anything else is written as \u00XX
+static void put_str(ctl_buf *b, const char *text, int max)
+{
+	char esc[8];
+	int i;
+
+	put(b, "\"");
+	for (i = 0; text && i < max && text[i]; i++)
+	{
+		unsigned char c = (unsigned char)text[i];
+
+		if (c == '"' || c == '\\')
+		{
+			esc[0] = '\\'; esc[1] = (char)c; esc[2] = 0;
+		}
+		else if (c < 0x20 || c >= 0x7f)
+			snprintf(esc, sizeof(esc), "\\u%04x", c);
+		else
+		{
+			esc[0] = (char)c; esc[1] = 0;
+		}
+		put(b, esc);
+	}
+	put(b, "\"");
+}
+
+static const char *phase_name(void)
+{
+	if (Game_wind && Watch.state == WS_WATCHING)
+		return "watching";
+	switch (Watch.state)
+	{
+		case WS_SCANNING:   return "scanning";
+		case WS_CONNECTING: return "connecting";
+		case WS_JOINING:    return "joining";
+		case WS_WAITING:    return Watch.num_forming ? "lobby" : "waiting";
+		default:            return "starting";
+	}
+}
+
+static void ctl_send_state(void)
+{
+	ctl_buf b;
+	int i, watching = Game_wind && Watch.state == WS_WATCHING && (Game_mode & GM_MULTI);
+
+	b.n = 0;
+	b.s[0] = 0;
+	put(&b, "{\"t\":\"state\",\"phase\":\"");
+	put(&b, phase_name());
+	put(&b, "\",\"status\":[");
+	for (i = 0; i < 3; i++)
+	{
+		if (i)
+			put(&b, ",");
+		put_str(&b, Watch.line[i], sizeof(Watch.line[i]));
+	}
+	put(&b, "]");
+	if (watching)
+	{
+		put(&b, ",\"game\":{\"name\":");
+		put_str(&b, Netgame.game_name, NETGAME_NAME_LEN);
+		put(&b, ",\"mission\":");
+		put_str(&b, Netgame.mission_title, MISSION_NAME_LEN);
+		putf(&b, ",\"level\":%d", Current_level_num);
+		putf(&b, ",\"mode\":%d", Netgame.gamemode);
+		putf(&b, ",\"teams\":%d", (Game_mode & GM_TEAM) ? 1 : 0);
+		put(&b, "}");
+		putf(&b, ",\"following\":%d", is_observing_player() ? Current_obs_player : -1);
+		putf(&b, ",\"third\":%d", Obs_at_distance ? 1 : 0);
+		put(&b, ",\"players\":[");
+		for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
+		{
+			if (i)
+				put(&b, ",");
+			putf(&b, "{\"id\":%d,\"name\":", i);
+			put_str(&b, Players[i].callsign, CALLSIGN_LEN);
+			putf(&b, ",\"kills\":%d", Players[i].net_kills_total);
+			putf(&b, ",\"deaths\":%d", Players[i].net_killed_total);
+			putf(&b, ",\"team\":%d", (Game_mode & GM_TEAM) ? get_team(i) : -1);
+			putf(&b, ",\"playing\":%d}", Players[i].connected == CONNECT_PLAYING ? 1 : 0);
+		}
+		put(&b, "]");
+	}
+	put(&b, "}\n");
+	sendto(Ctl.sock, b.s, b.n, 0, (struct sockaddr *)&Ctl.app, sizeof(Ctl.app));
+}
+
+// Watch this game next: in the game, leave it first (the watch screen then asks this host only)
+static void ctl_join(const char *where)
+{
+	char host[128];
+	char *colon;
+	int port = UDP_PORT_DEFAULT;
+	struct _sockaddr addr;
+
+	snprintf(host, sizeof(host), "%s", where);
+	colon = strrchr(host, ':');
+	if (colon)
+	{
+		*colon = 0;
+		port = atoi(colon + 1);
+	}
+	if (port <= 0 || port > 65535 || udp_dns_filladdr(host, port, &addr) < 0)
+		return;
+	Watch.direct = addr;
+	Watch.have_direct = 1;
+	Watch.have_next = 0;
+	Watch.num_skip = 0; // the viewer asked for it: try even a game that turned us away
+	if (Game_wind)
+		Ctl.close_game = 1;
+	else
+		scan();
+}
+
+static void ctl_command(char *cmd)
+{
+	int len = (int)strlen(cmd);
+
+	while (len && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r' || cmd[len - 1] == ' '))
+		cmd[--len] = 0;
+
+	if (!strncmp(cmd, "follow ", 7))
+	{
+		int n = atoi(cmd + 7);
+
+		if (Game_wind && is_observer() && n >= 0 && n < N_players && n < MAX_PLAYERS && Players[n].connected == CONNECT_PLAYING)
+			set_obs(n);
+	}
+	else if (!strcmp(cmd, "free"))
+	{
+		if (Game_wind && is_observer())
+			reset_obs();
+	}
+	else if (!strcmp(cmd, "view first") || !strcmp(cmd, "view third"))
+	{
+		int third = cmd[5] == 't';
+
+		if (Game_wind && is_observer() && is_observing_player() && Obs_at_distance != third)
+		{
+			Obs_at_distance = third;
+			init_cockpit();
+		}
+	}
+	else if (!strncmp(cmd, "join ", 5))
+		ctl_join(cmd + 5);
+	else if (!strcmp(cmd, "rescan"))
+	{
+		GameArg.MplWatchHost = NULL;
+		Watch.have_direct = 0;
+		Watch.have_next = 0;
+		if (Game_wind)
+			Ctl.close_game = 1;
+		else
+			scan();
+	}
+	else if (!strcmp(cmd, "quit"))
+	{
+		Watch.quit = 1;
+		if (Game_wind)
+			Ctl.close_game = 1;
+	}
+}
+
+// Sends the state now and then, and runs the app's commands
+static void ctl_tick(void)
+{
+	char buf[256];
+	struct sockaddr_in from;
+	fix64 now;
+
+	ctl_open();
+	if (!Ctl.open)
+		return;
+
+	for (;;)
+	{
+		socklen_t fromlen = sizeof(from);
+		int n = recvfrom(Ctl.sock, buf, sizeof(buf) - 1, 0, (struct sockaddr *)&from, &fromlen);
+
+		if (n <= 0)
+			break;
+		if (from.sin_family != AF_INET || from.sin_addr.s_addr != htonl(INADDR_LOOPBACK) || from.sin_port != Ctl.app.sin_port)
+			continue;
+		buf[n] = 0;
+		ctl_command(buf);
+	}
+
+	now = timer_query();
+	if (now >= Ctl.last_sent + CTL_INTERVAL || now < Ctl.last_sent)
+	{
+		ctl_send_state();
+		Ctl.last_sent = now;
+	}
+}
+
+void watch_frame(void)
+{
+	ctl_tick();
+	if (Ctl.close_game && Game_wind)
+	{
+		Ctl.close_game = 0;
+		window_close(Game_wind); // the watch screen comes back and does the rest
+	}
+}
+
 static int watch_handler(newmenu *menu, d_event *event, void *userdata)
 {
 	(void)menu; (void)userdata;
@@ -418,6 +725,8 @@ static int watch_handler(newmenu *menu, d_event *event, void *userdata)
 			if (Watch.quit)
 				return -2;
 			watch_poll();
+			ctl_tick();
+			Ctl.close_game = 0;
 			break;
 		case EVENT_WINDOW_CLOSE:
 			net_udp_close();

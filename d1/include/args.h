@@ -70,6 +70,7 @@ typedef struct Arg
 	int MplNoDmdb;
 	int MplWatch;
 	const char *MplWatchHost;
+	int MplWatchControl;
 #ifdef USE_TRACKER
 	const char *MplTrackerAddr;
 	int MplTrackerPort;

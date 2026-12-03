@@ -62,6 +62,9 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "weapon.h"
 #include "sounds.h"
 #include "args.h"
+#ifdef USE_UDP
+#include "watch.h"
+#endif
 #include "gameseq.h"
 #include "automap.h"
 #include "text.h"
@@ -1000,8 +1003,16 @@ int game_handler(window *wind, d_event *event, void *data)
 		case EVENT_MOUSE_MOVED:
 		case EVENT_KEY_COMMAND:
 		case EVENT_KEY_RELEASE:
-		case EVENT_IDLE:
 			return ReadControls(event);
+		case EVENT_IDLE:
+		{
+			int rval = ReadControls(event);
+#ifdef USE_UDP
+			if (GameArg.MplWatch)
+				watch_frame(); // may close the game window, so last
+#endif
+			return rval;
+		}
 
 		case EVENT_WINDOW_DRAW:
 			calc_frame_time();

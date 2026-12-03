@@ -185,6 +185,7 @@ void ReadCmdArgs(void)
 	GameArg.MplNoDmdb		= FindArg("-nodmdb");
 	GameArg.MplWatch		= FindArg("-watch");
 	GameArg.MplWatchHost		= get_str_arg("-watch_host", NULL);
+	GameArg.MplWatchControl		= get_int_arg("-watch_control", 0);
 #ifdef USE_TRACKER
 	GameArg.MplTrackerAddr		= get_str_arg("-tracker_hostaddr", TRACKER_ADDR_DEFAULT);
 	GameArg.MplTrackerPort		= get_int_arg("-tracker_hostport", TRACKER_PORT_DEFAULT);

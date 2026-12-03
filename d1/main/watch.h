@@ -16,6 +16,9 @@ void watch_game_menu(void);
 // The host turned us away or dropped us: don't go straight back to that game
 void watch_turned_away(void);
 
+// Once a frame in the game: talks to the watch app (-watch_control)
+void watch_frame(void);
+
 #endif
 
 #endif
