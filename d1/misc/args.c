@@ -183,6 +183,8 @@ void ReadCmdArgs(void)
 	GameArg.MplUdpHostPort		= get_int_arg("-udp_hostport", 0);
 	GameArg.MplUdpMyPort		= get_int_arg("-udp_myport", 0);
 	GameArg.MplNoDmdb		= FindArg("-nodmdb");
+	GameArg.MplWatch		= FindArg("-watch");
+	GameArg.MplWatchHost		= get_str_arg("-watch_host", NULL);
 #ifdef USE_TRACKER
 	GameArg.MplTrackerAddr		= get_str_arg("-tracker_hostaddr", TRACKER_ADDR_DEFAULT);
 	GameArg.MplTrackerPort		= get_int_arg("-tracker_hostport", TRACKER_PORT_DEFAULT);

@@ -68,6 +68,8 @@ typedef struct Arg
 	int MplUdpHostPort;
 	int MplUdpMyPort;
 	int MplNoDmdb;
+	int MplWatch;
+	const char *MplWatchHost;
 #ifdef USE_TRACKER
 	const char *MplTrackerAddr;
 	int MplTrackerPort;

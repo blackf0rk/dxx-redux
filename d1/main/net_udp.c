@@ -55,6 +55,7 @@
 #include "vers_id.h"
 #include "mission.h"
 #include "dmdb.h"
+#include "watch.h"
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -3326,12 +3327,22 @@ void net_udp_process_dump(ubyte *data, int len, struct _sockaddr sender_addr)
 {
 	// Our request for join was denied.  Tell the user why.
 
+	// Watch mode moves on to another game instead of telling
+	int quiet = GameArg.MplWatch;
+
+	if (quiet)
+		watch_turned_away();
+
 	switch (data[5])
 	{
 		case DUMP_PKTTIMEOUT:
 		case DUMP_KICKED:
 			if (Network_status==NETSTAT_PLAYING)
 				multi_leave_game();
+			if (quiet)
+				;
+			else
+			{
 			if (Game_wind)
 				window_set_visible(Game_wind, 0);
 			if (data[5] == DUMP_PKTTIMEOUT)
@@ -3340,6 +3351,7 @@ void net_udp_process_dump(ubyte *data, int len, struct _sockaddr sender_addr)
 				nm_messagebox(NULL, 1, TXT_OK, "You were kicked by Host!");
 			if (Game_wind)
 				window_set_visible(Game_wind, 1);
+			}
 			multi_quit_game = 1;
 			game_leave_menus();
 			multi_reset_stuff();
@@ -3348,7 +3360,8 @@ void net_udp_process_dump(ubyte *data, int len, struct _sockaddr sender_addr)
 			if (data[5] > DUMP_LEVEL) // invalid dump... heh
 				break;
 			Network_status = NETSTAT_MENU; // stop us from sending before message
-			nm_messagebox(NULL, 1, TXT_OK, NET_DUMP_STRINGS(data[5]));
+			if (!quiet)
+				nm_messagebox(NULL, 1, TXT_OK, NET_DUMP_STRINGS(data[5]));
 			Network_status = NETSTAT_MENU;
 			multi_reset_stuff();
 			break;
@@ -5360,7 +5373,8 @@ int net_udp_do_join_game(ubyte join_as_obs)
 	
 	if (Netgame.game_status == NETSTAT_ENDLEVEL)
 	{
-		nm_messagebox(TXT_SORRY, 1, TXT_OK, TXT_NET_GAME_BETWEEN2);
+		if (!GameArg.MplWatch)
+			nm_messagebox(TXT_SORRY, 1, TXT_OK, TXT_NET_GAME_BETWEEN2);
 		return 0;
 	}
 
@@ -5386,7 +5400,9 @@ int net_udp_do_join_game(ubyte join_as_obs)
 	switch (net_udp_can_join_netgame(&Netgame, join_as_obs))
 	{
 		case 0:
-			if (Netgame.numplayers == Netgame.max_numplayers)
+			if (GameArg.MplWatch)
+				;
+			else if (Netgame.numplayers == Netgame.max_numplayers)
 				nm_messagebox(TXT_SORRY, 1, TXT_OK, TXT_GAME_FULL);
 			else
 				nm_messagebox(TXT_SORRY, 1, TXT_OK, TXT_IN_PROGRESS);

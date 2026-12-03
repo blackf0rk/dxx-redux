@@ -78,6 +78,9 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "scores.h"
 
 #include "multi.h"
+#ifdef USE_UDP
+#include "watch.h"
+#endif
 #include "cntrlcen.h"
 #include "fuelcen.h"
 #include "pcx.h"
@@ -503,6 +506,13 @@ int HandleSystemKey(int key)
 			{
 				int choice;
 				int allow_loadsave = !(Game_mode & GM_MULTI) || (Game_mode & GM_MULTI_COOP);
+#ifdef USE_UDP
+				if (GameArg.MplWatch && (Game_mode & GM_MULTI))
+				{
+					watch_game_menu();
+					return 1;
+				}
+#endif
 				choice = allow_loadsave ?
 					nm_messagebox(NULL, 4, "Abort Game", TXT_OPTIONS_, "Save Game...", TXT_LOAD_GAME, "Game Menu") :
 					nm_messagebox(NULL, 2, "Abort Game", TXT_OPTIONS_, "Game Menu");

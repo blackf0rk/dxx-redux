@@ -37,6 +37,7 @@
 #include "text.h"
 #include "strutil.h"
 #include "vers_id.h"
+#include "args.h"
 
 #define DMDB_GAME        "d1"
 #define DMDB_API         "https://enspiar.com/dmdb/api/v1"
@@ -946,7 +947,8 @@ int dmdb_fetch_mission(const char *mission_name, const ubyte *sha256)
 	{
 		// One mission, or the host's exact HOG (the most downloaded mission that has it).
 		size_text(found[0].download_size, size, sizeof(size));
-		if (nm_messagebox("DMDB", 2, "Download", "Cancel",
+		// Watch mode was started to go straight into a game, so it doesn't ask
+		if (!GameArg.MplWatch && nm_messagebox("DMDB", 2, "Download", "Cancel",
 			"The mission for that netgame\nis not installed.\n\nDMDB has %s\nby %s%s%s (%s).\n\nDownload it?",
 			found[0].name, found[0].authors, found[0].year[0] ? ", " : "", found[0].year, size) != 0)
 			return 0;

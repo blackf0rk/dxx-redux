@@ -63,6 +63,9 @@ char copyright[] = "DESCENT   COPYRIGHT (C) 1994,1995 PARALLAX SOFTWARE CORPORAT
 #include "newmenu.h"
 #include "config.h"
 #include "multi.h"
+#ifdef USE_UDP
+#include "watch.h"
+#endif
 #include "songs.h"
 #include "gameseq.h"
 #include "playsave.h"
@@ -137,6 +140,8 @@ void print_commandline_help()
 #ifdef USE_DMDB
 	printf( "  -nodmdb                       Don't look for a netgame's missing mission on DMDB\n");
 #endif
+	printf( "  -watch                        Open straight into a netgame as an observer\n");
+	printf( "  -watch_host <s>               Also try the game at <s> (address[:port]) in -watch\n");
 #ifdef USE_TRACKER
 	printf( "  -tracker_hostaddr <n>         Address of Tracker server to register/query games to/from\n\t\t\t\t(default: %s)\n", TRACKER_ADDR_DEFAULT);
 	printf( "  -tracker_hostport <n>         Port of Tracker server to register/query games to/from\n\t\t\t\t(default: %i)\n", TRACKER_PORT_DEFAULT);
@@ -457,6 +462,11 @@ int main(int argc, char *argv[])
 
 
 		Game_mode = GM_GAME_OVER;
+#ifdef USE_UDP
+		if (GameArg.MplWatch)
+			watch_start();
+		else
+#endif
 		DoMenu();
 
 	setjmp(LeaveEvents);
