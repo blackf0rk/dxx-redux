@@ -712,6 +712,8 @@ static void apply_size(void)
 	GameCfg.AspectX = h / g;
 	GameCfg.ResolutionX = w;
 	GameCfg.ResolutionY = h;
+	// As the options menu does: leave game screen mode, so going back to it rebuilds the HUD at the new size
+	set_screen_mode(SCREEN_MENU);
 	gr_set_mode(mode);
 	Game_screen_mode = mode;
 	if (Game_wind)
