@@ -217,7 +217,10 @@ static void scan(void)
 	ask_for_games();
 	Watch.state = WS_SCANNING;
 	Watch.since = Watch.last_request = timer_query();
-	set_status("Looking for games to watch...", "", "Esc: quit");
+	if (Watch.have_direct)
+		set_status("Asking to watch:", "", "Esc: quit");
+	else
+		set_status("Looking for games to watch...", "", "Esc: quit");
 }
 
 static void connect_to(struct _sockaddr *addr, const char *name)
@@ -257,11 +260,18 @@ static void try_next(void)
 	}
 	else
 	{
-		if (Watch.num_games)
-			snprintf(text, sizeof(text), "None of %d game%s let us in.", Watch.num_games, Watch.num_games == 1 ? "" : "s");
+		if (Watch.have_direct && !Watch.num_games)
+			set_status("The game didn't answer.", "It may have ended.", "Esc: quit");
+		else if (Watch.have_direct)
+			set_status("The game didn't let us in.", "Hosts must allow observers.", "Esc: quit");
 		else
-			snprintf(text, sizeof(text), "No games to watch right now.");
-		set_status(text, "Hosts must allow observers.", "Esc: quit");
+		{
+			if (Watch.num_games)
+				snprintf(text, sizeof(text), "None of %d game%s let us in.", Watch.num_games, Watch.num_games == 1 ? "" : "s");
+			else
+				snprintf(text, sizeof(text), "No games to watch right now.");
+			set_status(text, "Hosts must allow observers.", "Esc: quit");
+		}
 	}
 	net_udp_close();
 	Watch.state = WS_WAITING;
@@ -553,7 +563,7 @@ static const char *phase_name(void)
 static void ctl_send_state(void)
 {
 	ctl_buf b;
-	int i, watching = Game_wind && Watch.state == WS_WATCHING && (Game_mode & GM_MULTI);
+	int i, watching = Game_wind && Watch.state == WS_WATCHING && (Game_mode & GM_MULTI) && !Ctl.close_game;
 
 	b.n = 0;
 	b.s[0] = 0;
@@ -787,6 +797,15 @@ static int watch_handler(newmenu *menu, d_event *event, void *userdata)
 			ctl_tick();
 			apply_size();
 			Ctl.close_game = 0;
+			break;
+		case EVENT_WINDOW_DRAW:
+			if (GameArg.MplWatchControl > 0)
+			{
+				// The app covers this screen with its own: draw nothing that could show through
+				gr_set_current_canvas(NULL);
+				gr_clear_canvas(BM_XRGB(0, 0, 0));
+				return 1;
+			}
 			break;
 		case EVENT_WINDOW_CLOSE:
 			net_udp_close();

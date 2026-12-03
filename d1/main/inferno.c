@@ -402,8 +402,37 @@ int main(int argc, char *argv[])
 
 	select_tmap(GameArg.DbgTexMap);
 
+#ifdef USE_UDP
+	// Watch mode in the watch app: start at the size of the app's stage, without a frame (the app frames it)
+	if (GameArg.MplWatch && GameArg.MplWatchW >= 320 && GameArg.MplWatchH >= 200)
+	{
+		int a = GameArg.MplWatchW, b = GameArg.MplWatchH;
+
+		while (b)
+		{
+			int t = a % b;
+			a = b;
+			b = t;
+		}
+		Game_screen_mode = SM(GameArg.MplWatchW, GameArg.MplWatchH);
+		GameCfg.ResolutionX = GameArg.MplWatchW;
+		GameCfg.ResolutionY = GameArg.MplWatchH;
+		GameCfg.AspectY = GameArg.MplWatchW / a;
+		GameCfg.AspectX = GameArg.MplWatchH / a;
+		GameCfg.WindowMode = 1;
+	}
+	if (GameArg.MplWatch && GameArg.MplWatchControl > 0)
+		GameCfg.BorderlessWindow = 1;
+#endif
+
 	con_printf(CON_VERBOSE, "Going into graphics mode...\n");
 	gr_set_mode(Game_screen_mode);
+#ifdef USE_UDP
+	// The app may start us off-screen (SDL_VIDEO_WINDOW_POS) until it has us on its stage; later size changes
+	// should leave the window where the app put it
+	if (GameArg.MplWatch && GameArg.MplWatchControl > 0)
+		SDL_putenv("SDL_VIDEO_WINDOW_POS=");
+#endif
 
 	// Load the palette stuff. Returns non-zero if error.
 	con_printf(CON_DEBUG, "Initializing palette system...\n" );
