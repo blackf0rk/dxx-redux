@@ -663,22 +663,58 @@ static void ctl_join(const char *where)
 		scan();
 }
 
-// Keys the app may press for the viewer: flying ones, not ones that open menus, chat or anything else
+// The watching keys the app passes on (kc_set_controls in kconfig.c binds them): nothing else reaches the game
 static int flying_key(int code)
 {
-	if (code <= 0 || code > 255 || key_properties[code].sym == -1)
-		return 0;
-	if (code >= KEY_1 && code <= KEY_0) // the app's own (follow a pilot)
-		return 0;
-	if ((code >= KEY_F1 && code <= KEY_F10) || code == KEY_F11 || code == KEY_F12)
-		return 0;
 	switch (code)
 	{
-		case KEY_ESC: case KEY_TAB: case KEY_T: case KEY_ENTER: case KEY_PADENTER: case KEY_BACKSP:
-		case KEY_PAUSE: case KEY_PRINT_SCREEN: case KEY_DELETE:
-			return 0;
+		case KEY_W: case KEY_S: case KEY_A: case KEY_D: case KEY_Q: case KEY_E:
+		case KEY_SPACEBAR: case KEY_LCTRL: case KEY_RCTRL:
+			return 1;
 	}
-	return 1;
+	return 0;
+}
+
+// Looking around while following a pilot (dxx-redux issue 152): the app's mouse turns the view away from where
+// they're facing, and it turns back on its own a moment after the mouse stops.
+#define LOOK_PER_DOT 0x28 // a 16-bit angle a mouse dot (a quarter turn is 0x4000)
+#define LOOK_MAX_P 0x3800
+#define LOOK_MAX_H 0x7800
+#define LOOK_HOLD (F1_0 + F1_0/2)
+static struct { int p, h; fix64 moved; } Look;
+
+static int look_clamp(int v, int max)
+{
+	return v < -max ? -max : v > max ? max : v;
+}
+
+// The view's turn away from the followed pilot's, or zero
+void watch_look(vms_angvec *a)
+{
+	a->p = (fixang)Look.p;
+	a->b = 0;
+	a->h = (fixang)Look.h;
+}
+
+static void look_frame(void)
+{
+	fix keep;
+
+	if (!Look.p && !Look.h)
+		return;
+	if (!is_observing_player())
+	{
+		Look.p = Look.h = 0;
+		return;
+	}
+	if (timer_query() - Look.moved < LOOK_HOLD)
+		return;
+	// Back to their view in about a third of a second
+	keep = F1_0 - (FrameTime * 8 > F1_0 ? F1_0 : FrameTime * 8);
+	Look.p = fixmul(Look.p, keep);
+	Look.h = fixmul(Look.h, keep);
+	if (abs(Look.p) < 0x40 && abs(Look.h) < 0x40)
+		Look.p = Look.h = 0;
 }
 
 static void ctl_command(char *cmd)
@@ -693,7 +729,10 @@ static void ctl_command(char *cmd)
 		int n = atoi(cmd + 7);
 
 		if (Game_wind && is_observer() && n >= 0 && n < N_players && n < MAX_PLAYERS && Players[n].connected == CONNECT_PLAYING)
+		{
 			set_obs(n);
+			Look.p = Look.h = 0;
+		}
 	}
 	else if (!strcmp(cmd, "free"))
 	{
@@ -741,7 +780,17 @@ static void ctl_command(char *cmd)
 		int dx = 0, dy = 0;
 
 		// Looking around with the free camera: the app has the mouse, so the viewer's own mouse settings apply here
-		if (sscanf(cmd + 6, "%d %d", &dx, &dy) == 2 && Game_wind && window_get_front() == Game_wind && is_observer() && !is_observing_player())
+		if (sscanf(cmd + 6, "%d %d", &dx, &dy) == 2 && Game_wind && window_get_front() == Game_wind && is_observer() && is_observing_player())
+		{
+			// Up and down as the viewer's own mouse flies (kconfig.c: not inverted, the mouse forward tips the nose
+			// down, like a stick; inverted with kc_mouse[14])
+			int invert = PlayerCfg.KeySettings[2][14];
+
+			Look.p = look_clamp(Look.p + (invert ? dy : -dy) * LOOK_PER_DOT, LOOK_MAX_P);
+			Look.h = look_clamp(Look.h + dx * LOOK_PER_DOT, LOOK_MAX_H);
+			Look.moved = timer_query();
+		}
+		else if (sscanf(cmd + 6, "%d %d", &dx, &dy) == 2 && Game_wind && window_get_front() == Game_wind && is_observer())
 		{
 			PlayerCfg.ControlType |= CONTROL_USING_MOUSE; // a keyboard or joystick pilot still gets mouse look
 			mouse_inject_motion(dx < -2000 ? -2000 : dx > 2000 ? 2000 : dx, dy < -2000 ? -2000 : dy > 2000 ? 2000 : dy);
@@ -845,6 +894,7 @@ static void ctl_tick(void)
 void watch_frame(void)
 {
 	ctl_tick();
+	look_frame();
 	apply_size();
 	if (Ctl.close_game && Game_wind)
 	{

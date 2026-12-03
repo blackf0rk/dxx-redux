@@ -1875,4 +1875,22 @@ void kc_set_controls()
 
 	for (i=0; i<NUM_D1X_CONTROLS; i++ )
 		kc_d1x[i].value = PlayerCfg.KeySettingsD1X[i];
+
+	// Under the watch app (watch.c) the keyboard is the app's, with the same few keys for everyone: W S forward and
+	// back, A D slide, Q E roll, Space and Ctrl up and down. The pilot's mouse and joystick setup still applies.
+	if (GameArg.MplWatch && GameArg.MplWatchControl > 0)
+	{
+		static const struct { int item; ubyte key; } watch_keys[] = {
+			{ 30, KEY_W }, { 32, KEY_S }, { 10, KEY_A }, { 12, KEY_D }, { 20, KEY_Q }, { 22, KEY_E },
+			{ 14, KEY_SPACEBAR }, { 16, KEY_LCTRL }, { 17, KEY_RCTRL },
+		};
+
+		for (i = 0; i < NUM_KEY_CONTROLS; i++)
+			kc_keyboard[i].value = 255;
+		for (i = 0; i < NUM_D1X_CONTROLS; i++)
+			if (kc_d1x[i].type == BT_KEY)
+				kc_d1x[i].value = 255;
+		for (i = 0; i < (int)(sizeof(watch_keys) / sizeof(watch_keys[0])); i++)
+			kc_keyboard[watch_keys[i].item].value = watch_keys[i].key;
+	}
 }

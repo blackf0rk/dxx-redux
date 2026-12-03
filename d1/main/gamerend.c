@@ -51,6 +51,8 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "mission.h"
 #include "gameseq.h"
 #include "args.h"
+#include "gameseg.h"
+#include "watch.h"
 
 #ifdef OGL
 #include "ogl_init.h"
@@ -463,6 +465,46 @@ extern int force_cockpit_redraw;
 void update_cockpits();
 void show_reticle(int reticle_type, int secondary_display);
 
+// The view under the watch app: while following a pilot, turned by the app's mouse look (watch_look). In first
+// person the view turns where they sit; in third person the camera swings around them, staying the same way off.
+static void watch_render_view(void)
+{
+	vms_angvec a;
+	vms_matrix turn, orient;
+	vms_vector pos, ship;
+	int segnum, dist;
+
+	watch_look(&a);
+	if (!Viewer || (!a.p && !a.h) || !is_observing_player())
+	{
+		render_frame(0);
+		return;
+	}
+	orient = Viewer->orient;
+	pos = Viewer->pos;
+	segnum = Viewer->segnum;
+	vm_angles_2_matrix(&turn, &a);
+	vm_matrix_x_matrix(&Viewer->orient, &orient, &turn);
+	if (Obs_at_distance)
+	{
+		// The pilot is this far ahead of the camera (gamecntl.c); stay in the mine, or turn in place
+		int at;
+
+		dist = PlayerCfg.ObsIncreaseThirdPersonDist[get_observer_game_mode()] ? 30 : 20;
+		vm_vec_scale_add(&ship, &pos, &orient.fvec, F1_0 * dist);
+		vm_vec_scale_add(&Viewer->pos, &ship, &Viewer->orient.fvec, -F1_0 * dist);
+		at = find_point_seg(&Viewer->pos, segnum);
+		if (at < 0)
+			Viewer->pos = pos;
+		else
+			Viewer->segnum = at;
+	}
+	render_frame(0);
+	Viewer->orient = orient;
+	Viewer->pos = pos;
+	Viewer->segnum = segnum;
+}
+
 //render a frame for the game
 void game_render_frame_mono(int flip)
 {
@@ -473,7 +515,7 @@ void game_render_frame_mono(int flip)
 		if (PlayerCfg.CurrentCockpitMode != CM_FULL_SCREEN)
 			select_cockpit(CM_FULL_SCREEN);
 		gr_set_current_canvas(&Screen_3d_window);
-		render_frame(0);
+		watch_render_view();
 		if (is_observing_player() && !Obs_at_distance)
 			show_reticle(PlayerCfg.ReticleType, 1);
 		return;

@@ -19,6 +19,10 @@ void watch_turned_away(void);
 // Once a frame in the game: talks to the watch app (-watch_control)
 void watch_frame(void);
 
+// The view's turn away from the followed pilot's (the app's mouse look), or zero
+struct vms_angvec;
+void watch_look(struct vms_angvec *a);
+
 #endif
 
 #endif
