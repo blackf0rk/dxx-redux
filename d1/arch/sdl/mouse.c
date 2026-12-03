@@ -147,6 +147,17 @@ void mouse_motion_handler(SDL_MouseMotionEvent *mme)
 	event_send((d_event *)&event);
 }
 
+// Movement from outside SDL, as if the mouse had moved: watch mode's app has the mouse (watch.c), and passes it on
+// even with -nomouse, which keeps the game from grabbing the real one.
+void mouse_inject_motion(int dx, int dy)
+{
+	d_event_mouse_moved event = { EVENT_MOUSE_MOVED, (short)dx, (short)dy, 0 };
+
+	Mouse.old_delta_x = dx;
+	Mouse.old_delta_y = dy;
+	event_send((d_event *)&event);
+}
+
 void mouse_flush()	// clears all mice events...
 {
 	int i;

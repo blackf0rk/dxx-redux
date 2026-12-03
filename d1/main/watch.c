@@ -32,6 +32,8 @@
 #include "weapon.h"
 #include "screens.h"
 #include "config.h"
+#include "kconfig.h"
+#include "mouse.h"
 #include <SDL.h>
 
 // From net_udp.c
@@ -732,6 +734,17 @@ static void ctl_command(char *cmd)
 			e.key.state = down ? SDL_PRESSED : SDL_RELEASED;
 			e.key.keysym.sym = key_properties[code].sym;
 			SDL_PushEvent(&e);
+		}
+	}
+	else if (!strncmp(cmd, "mouse ", 6))
+	{
+		int dx = 0, dy = 0;
+
+		// Looking around with the free camera: the app has the mouse, so the viewer's own mouse settings apply here
+		if (sscanf(cmd + 6, "%d %d", &dx, &dy) == 2 && Game_wind && window_get_front() == Game_wind && is_observer() && !is_observing_player())
+		{
+			PlayerCfg.ControlType |= CONTROL_USING_MOUSE; // a keyboard or joystick pilot still gets mouse look
+			mouse_inject_motion(dx < -2000 ? -2000 : dx > 2000 ? 2000 : dx, dy < -2000 ? -2000 : dy > 2000 ? 2000 : dy);
 		}
 	}
 	else if (!strncmp(cmd, "join ", 5))
