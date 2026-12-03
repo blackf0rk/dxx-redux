@@ -29,6 +29,7 @@
 #include "vers_id.h"
 #include "physfsx.h"
 #include "watch.h"
+#include "weapon.h"
 #include "screens.h"
 #include "config.h"
 #include <SDL.h>
@@ -547,6 +548,28 @@ static void put_str(ctl_buf *b, const char *text, int max)
 	put(b, "\"");
 }
 
+// What a pilot is carrying, as the game's own HUD shows it (gauges.c): observers get it from the pilots' ship
+// status packets (multi_do_ship_status) and their shields from the observer data
+static void put_loadout(ctl_buf *b, const player *p)
+{
+	int i;
+
+	putf(b, ",\"shields\":%d", f2ir(p->shields));
+	putf(b, ",\"energy\":%d", f2ir(p->energy));
+	putf(b, ",\"primary\":%d", p->primary_weapon);
+	putf(b, ",\"primaries\":%d", p->primary_weapon_flags);
+	putf(b, ",\"laser\":%d", p->laser_level + 1);
+	putf(b, ",\"quad\":%d", (p->flags & PLAYER_FLAGS_QUAD_LASERS) ? 1 : 0);
+	putf(b, ",\"vulcan\":%d", f2i(p->primary_ammo[VULCAN_INDEX] * VULCAN_AMMO_SCALE));
+	putf(b, ",\"secondary\":%d", p->secondary_weapon);
+	put(b, ",\"secondaries\":[");
+	for (i = 0; i < MAX_SECONDARY_WEAPONS; i++)
+		putf(b, i ? ",%d" : "%d", p->secondary_ammo[i]);
+	put(b, "]");
+	putf(b, ",\"cloaked\":%d", (p->flags & PLAYER_FLAGS_CLOAKED) ? 1 : 0);
+	putf(b, ",\"invulnerable\":%d", (p->flags & PLAYER_FLAGS_INVULNERABLE) ? 1 : 0);
+}
+
 static const char *phase_name(void)
 {
 	if (Game_wind && Watch.state == WS_WATCHING)
@@ -601,7 +624,9 @@ static void ctl_send_state(void)
 			putf(&b, ",\"deaths\":%d", Players[i].net_killed_total);
 			putf(&b, ",\"team\":%d", (Game_mode & GM_TEAM) ? get_team(i) : -1);
 			putf(&b, ",\"color\":%d", (Game_mode & GM_TEAM) ? get_color_for_team(get_team(i)) : Netgame.players[i].color);
-			putf(&b, ",\"playing\":%d}", Players[i].connected == CONNECT_PLAYING ? 1 : 0);
+			putf(&b, ",\"playing\":%d", Players[i].connected == CONNECT_PLAYING ? 1 : 0);
+			put_loadout(&b, &Players[i]);
+			put(&b, "}");
 		}
 		put(&b, "]");
 	}
