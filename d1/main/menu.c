@@ -39,6 +39,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "gamesave.h"
 #include "palette.h"
 #include "args.h"
+#include "watch.h"
 #include "newdemo.h"
 #include "timer.h"
 #include "sounds.h"
@@ -410,10 +411,12 @@ void draw_copyright()
 int main_menu_handler(newmenu *menu, d_event *event, int *menu_choice )
 {
 	newmenu_item *items = newmenu_get_items(menu);
+	static fix64 back_at = 0; // when the main menu last came back (a test bot hosts or joins again a few seconds on)
 
 	switch (event->type)
 	{
 		case EVENT_WINDOW_ACTIVATED:
+			back_at = timer_query();
 			if ( Players[Player_num].callsign[0]==0 )
 				RegisterPlayer();
 			else
@@ -439,6 +442,15 @@ int main_menu_handler(newmenu *menu, d_event *event, int *menu_choice )
 				keyd_time_when_last_pressed = timer_query();			// Reset timer so that disk won't thrash if no demos.
 				newdemo_start_playback(NULL);		// Randomly pick a file
 			}
+#ifdef USE_UDP
+			// A test bot (-autohost, -autojoin) whose game has ended (the reactor, the host leaving): play again
+			else if (!GameArg.MplWatch && (GameArg.MplAutohost || GameArg.MplAutojoin) && back_at &&
+				timer_query() > back_at + F1_0*3)
+			{
+				back_at = 0;
+				watch_auto_start();
+			}
+#endif
 			break;
 
 		case EVENT_NEWMENU_DRAW:

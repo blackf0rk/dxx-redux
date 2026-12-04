@@ -28,6 +28,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "args.h"
 #include "game.h"
 #include "gauges.h"
+#include "digi.h"
 #ifdef USE_UDP
 #include "net_udp.h"
 #endif
@@ -186,6 +187,10 @@ void ReadCmdArgs(void)
 	GameArg.MplWatch		= FindArg("-watch");
 	GameArg.MplWatchHost		= get_str_arg("-watch_host", NULL);
 	GameArg.MplWatchControl		= get_int_arg("-watch_control", 0);
+	GameArg.MplAutopilot		= FindArg("-autopilot");
+	GameArg.MplAutohost		= FindArg("-autohost");
+	GameArg.MplAutojoin		= FindArg("-autojoin");
+	GameArg.MplAutomission		= get_str_arg("-automission", NULL);
 	if (GameArg.MplWatch)
 	{
 		const char *size = get_str_arg("-watch_size", NULL);
@@ -194,6 +199,10 @@ void ReadCmdArgs(void)
 		GameArg.SysNoTitles = 1; // straight in, no intro screens
 		if (size && sscanf(size, "%dx%d", &GameArg.MplWatchW, &GameArg.MplWatchH) != 2)
 			GameArg.MplWatchW = GameArg.MplWatchH = 0;
+		// The app's volume (0-100, 0 muted) from the first sound, not only once the app says so in the game
+		Watch_volume = get_int_arg("-watch_volume", 100);
+		if (Watch_volume < 0) Watch_volume = 0;
+		if (Watch_volume > 100) Watch_volume = 100;
 	}
 #ifdef USE_TRACKER
 	GameArg.MplTrackerAddr		= get_str_arg("-tracker_hostaddr", TRACKER_ADDR_DEFAULT);

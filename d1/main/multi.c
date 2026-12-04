@@ -23,6 +23,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 
 #include "game.h"
 #include "multi.h"
+#include "watch.h"
 #include "object.h"
 #include "laser.h"
 #include "fuelcen.h"
@@ -279,6 +280,8 @@ void add_observatory_damage_stat(int player_num, fix shields_delta, fix new_shie
 	if (killer_type == OBJ_PLAYER && damage_type == DAMAGE_COLLISION && source_id == 0) {
 		source_id = SHIP_COLLISION_DAMAGE;
 	}
+
+	watch_damage(player_num, shields_delta, killer_type, killer_id, damage_type, source_id);
 
 	// Combine different laser levels into the same source_id. They aren't named differently in
 	// weapon_id_to_name, so we don't want them split up in summaries.
@@ -1145,6 +1148,7 @@ void multi_compute_kill(int killer, int killed)
 		else
 			HUD_init_message(HM_MULTI | HM_KILLFEED, "%s %s %s.", killed_name, TXT_WAS, TXT_KILLED_BY_NONPLAY );
 		
+		watch_kill(-1, killed_pnum);
 		add_observatory_stat(killed_pnum, OBSEV_DEATH | OBSEV_REACTOR);
 
 		return;
@@ -1163,6 +1167,7 @@ void multi_compute_kill(int killer, int killed)
 				HUD_init_message(HM_MULTI | HM_KILLFEED, "%s %s %s.", killed_name, TXT_WAS, TXT_KILLED_BY_ROBOT );
 		Players[killed_pnum].net_killed_total++;
 
+		watch_kill(-1, killed_pnum);
 		add_observatory_stat(killed_pnum, OBSEV_DEATH | OBSEV_ROBOT);
 
 		return;
@@ -1221,6 +1226,7 @@ void multi_compute_kill(int killer, int killed)
 			multi_new_bounty_target( new );
 		}
 
+		watch_kill(killed_pnum, killed_pnum);
 		add_observatory_stat(killed_pnum, OBSEV_DEATH | OBSEV_SELF);
 	}
 
@@ -1294,6 +1300,7 @@ void multi_compute_kill(int killer, int killed)
 		else
 			HUD_init_message(HM_MULTI | HM_KILLFEED, "%s %s %s!", killer_name, TXT_KILLED, killed_name);
 
+		watch_kill(killer_pnum, killed_pnum);
 		add_observatory_stat(killed_pnum, OBSEV_DEATH | OBSEV_PLAYER);
 		add_observatory_stat(killer_pnum, OBSEV_KILL | OBSEV_PLAYER);
 	}
@@ -2120,6 +2127,7 @@ void multi_do_message(const ubyte *cbuf)
 {
 	const char *buf = (const char*)cbuf;
 
+	watch_chat((int)(unsigned char)buf[1], buf + 2);
 	if (is_observer() && !PlayerCfg.ObsPlayerChat[get_observer_game_mode()]) {
 		multi_sending_message[(int)buf[1]] = 0;
         return;
@@ -2184,6 +2192,7 @@ void multi_do_message(const ubyte *cbuf)
 
 void multi_do_obs_message(const ubyte *cbuf)
 {
+	watch_obs_chat((const char *)cbuf + 2);
     if (!PlayerCfg.ObsChat) {
         return;
     }
@@ -2660,11 +2669,16 @@ void multi_disconnect_player(int pnum)
 	{
 		if (Network_status==NETSTAT_PLAYING)
 			multi_leave_game();
-		if (Game_wind)
-			window_set_visible(Game_wind, 0);
-		nm_messagebox(NULL, 1, TXT_OK, "Host left the game!");
-		if (Game_wind)
-			window_set_visible(Game_wind, 1);
+		// Not for a watcher (the watch screen comes back and looks for games) or a test bot (back to the main menu,
+		// which starts it again: watch_auto_start): nobody there to press OK
+		if (!GameArg.MplWatch && !GameArg.MplAutopilot)
+		{
+			if (Game_wind)
+				window_set_visible(Game_wind, 0);
+			nm_messagebox(NULL, 1, TXT_OK, "Host left the game!");
+			if (Game_wind)
+				window_set_visible(Game_wind, 1);
+		}
 		multi_quit_game = 1;
 		game_leave_menus();
 		multi_reset_stuff();

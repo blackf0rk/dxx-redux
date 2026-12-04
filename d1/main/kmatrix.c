@@ -45,6 +45,8 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "rbaudio.h"
 #include "multi.h"
 #include "kmatrix.h"
+#include "args.h"
+#include "watch.h"
 #include "gauges.h"
 #include "pcx.h"
 
@@ -331,6 +333,20 @@ int kmatrix_handler(window *wind, d_event *event, kmatrix_screen *km)
 				break;
 			}
 
+#ifdef USE_UDP
+			if (GameArg.MplWatch)
+			{
+				watch_scores(1);
+				// The app covers this screen with its own scores: draw nothing that could show through
+				if (GameArg.MplWatchControl > 0)
+				{
+					gr_set_current_canvas(NULL);
+					gr_clear_canvas(BM_XRGB(0, 0, 0));
+					break;
+				}
+			}
+#endif
+
 			kmatrix_redraw(km);
 			
 			if (km->playing)
@@ -388,6 +404,10 @@ void kmatrix_view(int network)
 	
 	while (window_exists(wind))
 		event_process();
+#ifdef USE_UDP
+	if (GameArg.MplWatch)
+		watch_scores(0);
+#endif
 	gr_free_bitmap_data(&km->background);
 	d_free(km);
 }

@@ -24,6 +24,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "game.h"
 #include "bm.h"
 #include "object.h"
+#include "watch.h"
 #include "laser.h"
 #include "segment.h"
 #include "fvi.h"
@@ -317,7 +318,10 @@ int Laser_create_new( vms_vector * direction, vms_vector * position, int segnum,
 	if ((obj->render_type == RT_POLYOBJ) || (Weapon_info[obj->id].homing_flag))
 		vm_vector_2_matrix( &obj->orient,direction, &Objects[parent].orient.uvec ,NULL);
 
+	// An observer in a pilot's cockpit is looking from where their guns are, as the pilot is, and a pilot never
+	// sees their own muzzle flashes: the vulcan's would cover the picture
 	if (( &Objects[parent] != Viewer ) && (Objects[parent].type != OBJ_WEAPON) &&
+		!(is_observer() && is_observing_player() && !Obs_at_distance && Players[Current_obs_player].objnum == parent) &&
 		(!is_observer() || !PlayerCfg.ObsHideEnergyWeaponMuzzle[get_observer_game_mode()] || weapon_type == VULCAN_ID || Weapon_info[weapon_type].damage_radius)) {
 		// Muzzle flash
 		if (Weapon_info[obj->id].flash_vclip > -1 )
@@ -835,6 +839,8 @@ void Laser_player_fire_spread_delay(object *obj, int laser_type, int gun_num, fi
 	//	If this weapon is supposed to be harmless, set that bit!
 	if (harmless)
 		Objects[objnum].flags |= OF_HARMLESS;
+	else
+		watch_shot(obj, laser_type); // the watch app's stats
 
 	//	If the object firing the laser is the player, then indicate the laser object so robots can dodge.
 	if (obj == ConsoleObject)

@@ -32,6 +32,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "songs.h"
 #include "dxxerror.h"
 #include "config.h"
+#include "args.h"
 #include "newmenu.h"
 #include "text.h"
 #include "u_mem.h"
@@ -815,6 +816,25 @@ int mission_menu_handler(listbox *lb, d_event *event, mission_menu *mm)
 	}
 	
 	return 0;
+}
+
+// For testing (-autohost): the mission last played (or the first), without asking
+int select_mission_auto(int anarchy_mode, int (*when_selected)(void))
+{
+	mle *mission_list = build_mission_list(anarchy_mode);
+	int i, pick = 0, ok;
+	// -automission: by its file's name (BLAKROSE) or its own (Black Rose); otherwise the last one hosted
+	const char *want = GameArg.MplAutomission;
+
+	for (i = 0; i < num_missions; i++)
+		if (want ? (!d_stricmp(mission_list[i].filename, want) || !d_stricmp(mission_list[i].mission_name, want))
+		         : !d_stricmp(mission_list[i].mission_name, GameCfg.LastMission))
+			pick = i;
+	ok = load_mission(&mission_list[pick]);
+	free_mission_list(mission_list);
+	if (ok)
+		(*when_selected)();
+	return ok;
 }
 
 int select_mission(int anarchy_mode, char *message, int (*when_selected)(void))

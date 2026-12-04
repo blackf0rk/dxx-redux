@@ -191,10 +191,12 @@ void event_process(void)
 
 void event_toggle_focus(int activate_focus)
 {
-	// Watch mode: the mouse is the viewer's, for the watch app's overlay; never grab or hide it
-	if (GameArg.MplWatch)
+	// Watch mode: the mouse is the viewer's, for the watch app's overlay; never grab or hide it. Nor for test bots
+	// (-autopilot), flying in the background while someone uses the PC. Not even letting go of a grab (never taken):
+	// on Windows, SDL 1.2 does that by putting the pointer back where the game's mouse was (SetCursorPos), which
+	// threw the pointer to the corner of the screen each time a bot died
+	if (GameArg.MplWatch || GameArg.MplAutopilot)
 	{
-		SDL_WM_GrabInput(SDL_GRAB_OFF);
 		mouse_toggle_cursor(1);
 		return;
 	}

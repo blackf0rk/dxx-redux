@@ -171,6 +171,7 @@ int digi_mixer_start_sound(short soundnum, fix volume, int pan, int looping, int
 	if (channel == -1)
 		return -1;
 
+	Mix_Volume(channel, fix2byte(digi_volume)); // each sound at the volume as it is now (new channels start at full)
 	Mix_PlayChannel(channel, &(SoundChunks[soundnum]), mix_loop);
 	Mix_SetPanning(channel, 255-mix_pan, mix_pan);
 	if (volume > F1_0)
@@ -212,7 +213,8 @@ void digi_mixer_end_sound(int channel)
 
 void digi_mixer_set_digi_volume( int dvolume )
 {
-	digi_volume = dvolume;
+	digi_volume = dvolume * Watch_volume / 100;
+	dvolume = digi_volume;
 	if (!digi_initialised) return;
 	Mix_Volume(-1, fix2byte(dvolume));
 }

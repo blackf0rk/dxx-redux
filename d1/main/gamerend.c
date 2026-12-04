@@ -26,6 +26,7 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "inferno.h"
 #include "dxxerror.h"
 #include "gr.h"
+#include "3d.h"
 #include "palette.h"
 #include "bm.h"
 #include "player.h"
@@ -467,22 +468,53 @@ void show_reticle(int reticle_type, int secondary_display);
 
 // The view under the watch app: while following a pilot, turned by the app's mouse look (watch_look). In first
 // person the view turns where they sit; in third person the camera swings around them, staying the same way off.
-static void watch_render_view(void)
+// Draws the view, turned by the viewer's mouse look while following (watch_look). Says where the followed ship is
+// aiming in the picture, for the reticle, which stays on that rather than on the middle when the view turns away:
+// 0 when it's out of the picture, else 1 and *ax, *ay in the canvas's pixels.
+// Takes the followed ship's bob off the view, if the viewer asked (watch_steady): the camera moves off it, and in
+// third person the ship too, so it doesn't bob in front of a steady camera. Returns the ship it moved (put it back by
+// *off after drawing, and the camera too).
+static object *watch_steady_view(vms_vector *off)
+{
+	object *ship;
+
+	watch_steady(Viewer && is_observing_player() ? Viewer : NULL, off);
+	if ((!off->x && !off->y && !off->z) || !Obs_at_distance || Players[Current_obs_player].objnum < 0)
+		return NULL;
+	ship = &Objects[Players[Current_obs_player].objnum];
+	if (ship == Viewer)
+		return NULL;
+	vm_vec_sub2(&ship->pos, off);
+	return ship;
+}
+
+static int watch_render_view(int *ax, int *ay)
 {
 	vms_angvec a;
 	vms_matrix turn, orient;
-	vms_vector pos, ship;
-	int segnum, dist;
+	vms_vector pos, base, ship, off;
+	object *moved;
+	int segnum, dist, w = grd_curcanv->cv_bitmap.bm_w, h = grd_curcanv->cv_bitmap.bm_h, seen = 1;
 
+	*ax = w / 2;
+	*ay = h / 2;
 	watch_look(&a);
 	if (!Viewer || (!a.p && !a.h) || !is_observing_player())
 	{
+		moved = watch_steady_view(&off);
 		render_frame(0);
-		return;
+		watch_marks();
+		if (Viewer)
+			vm_vec_add2(&Viewer->pos, &off);
+		if (moved)
+			vm_vec_add2(&moved->pos, &off);
+		return 1;
 	}
 	orient = Viewer->orient;
 	pos = Viewer->pos;
 	segnum = Viewer->segnum;
+	moved = watch_steady_view(&off);
+	base = Viewer->pos; // where the camera is, off the bob
 	vm_angles_2_matrix(&turn, &a);
 	vm_matrix_x_matrix(&Viewer->orient, &orient, &turn);
 	if (Obs_at_distance)
@@ -491,18 +523,41 @@ static void watch_render_view(void)
 		int at;
 
 		dist = PlayerCfg.ObsIncreaseThirdPersonDist[get_observer_game_mode()] ? 30 : 20;
-		vm_vec_scale_add(&ship, &pos, &orient.fvec, F1_0 * dist);
+		vm_vec_scale_add(&ship, &base, &orient.fvec, F1_0 * dist);
 		vm_vec_scale_add(&Viewer->pos, &ship, &Viewer->orient.fvec, -F1_0 * dist);
 		at = find_point_seg(&Viewer->pos, segnum);
 		if (at < 0)
-			Viewer->pos = pos;
+			Viewer->pos = base;
 		else
 			Viewer->segnum = at;
 	}
 	render_frame(0);
+	watch_marks();
+	{
+		// Far out along the ship's nose, in the turned view
+		g3s_point p;
+		vms_vector aim;
+
+		vm_vec_scale_add(&aim, &base, &orient.fvec, F1_0 * 1000);
+		g3_rotate_point(&p, &aim);
+		seen = 0;
+		if (p.p3_z > 0)
+		{
+			g3_project_point(&p);
+			if (!(p.p3_flags & PF_OVERFLOW))
+			{
+				*ax = f2i(p.p3_sx);
+				*ay = f2i(p.p3_sy);
+				seen = *ax >= 0 && *ax < w && *ay >= 0 && *ay < h;
+			}
+		}
+	}
 	Viewer->orient = orient;
 	Viewer->pos = pos;
 	Viewer->segnum = segnum;
+	if (moved)
+		vm_vec_add2(&moved->pos, &off);
+	return seen;
 }
 
 //render a frame for the game
@@ -514,10 +569,21 @@ void game_render_frame_mono(int flip)
 		// with the cockpit or the status bar), no gauges or messages; the reticle in first person
 		if (PlayerCfg.CurrentCockpitMode != CM_FULL_SCREEN)
 			select_cockpit(CM_FULL_SCREEN);
+		int ax, ay, seen;
+
 		gr_set_current_canvas(&Screen_3d_window);
-		watch_render_view();
-		if (is_observing_player() && !Obs_at_distance)
+		seen = watch_render_view(&ax, &ay);
+		if (seen && is_observing_player() && !Obs_at_distance)
+		{
+			// The reticle draws in the middle of its canvas: a canvas as big, moved so its middle is the aim
+			grs_canvas aimed;
+			int w = Screen_3d_window.cv_bitmap.bm_w, h = Screen_3d_window.cv_bitmap.bm_h;
+
+			gr_init_sub_canvas(&aimed, &Screen_3d_window, ax - w / 2, ay - h / 2, w, h);
+			gr_set_current_canvas(&aimed);
 			show_reticle(PlayerCfg.ReticleType, 1);
+			gr_set_current_canvas(&Screen_3d_window);
+		}
 		return;
 	}
 

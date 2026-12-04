@@ -497,6 +497,11 @@ int main(int argc, char *argv[])
 		else
 #endif
 		DoMenu();
+#ifdef USE_UDP
+		// For testing: host a game or join one, with nothing to press (and again each time the game ends: menu.c)
+		if (!GameArg.MplWatch)
+			watch_auto_start();
+#endif
 
 	setjmp(LeaveEvents);
 	while (window_get_front())

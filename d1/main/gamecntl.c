@@ -1358,6 +1358,10 @@ int ReadControls(d_event *event)
 	} else {
 		exploding_flag=0;
 	}
+#ifdef USE_UDP
+	if (Player_is_dead && GameArg.MplAutopilot)
+		watch_autopilot();
+#endif
 	if (Player_is_dead && !( (Game_mode & GM_MULTI) && (multi_sending_message[Player_num] || multi_defining_message) ))
 		if (HandleDeathInput(event)) {
 			if( (Game_mode & GM_MULTI) && (Netgame.SpawnStyle == SPAWN_STYLE_PREVIEW) ) {
@@ -1507,6 +1511,10 @@ int ReadControls(d_event *event)
 	if (should_read_controls)
 	{
 		kconfig_read_controls(event, 0);
+#ifdef USE_UDP
+		if (GameArg.MplAutopilot)
+			watch_autopilot();
+#endif
 
 		check_rear_view();
 

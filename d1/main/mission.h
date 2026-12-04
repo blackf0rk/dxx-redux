@@ -96,6 +96,7 @@ void mission_hog_sha256(ubyte *out);
 
 //Handles creating and selecting from the mission list.
 //Returns 1 if a mission was loaded.
+int select_mission_auto(int anarchy_mode, int (*when_selected)(void));
 int select_mission (int anarchy_mode, char *message, int (*when_selected)(void));
 
 void free_mission(void);

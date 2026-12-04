@@ -54,6 +54,8 @@ extern void digi_kill_sound_linked_to_segment( int segnum, int sidenum, int soun
 extern void digi_kill_sound_linked_to_object( int objnum );
 
 extern void digi_set_digi_volume( int dvolume );
+// The watch app's volume, 0-100, scaling sounds and music on top of the player's settings (watch.c, "volume")
+extern int Watch_volume;
 extern void digi_set_volume( int dvolume );
 
 extern int digi_is_sound_playing(int soundno);

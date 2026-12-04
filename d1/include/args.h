@@ -71,6 +71,10 @@ typedef struct Arg
 	int MplWatch;
 	const char *MplWatchHost;
 	int MplWatchControl;
+	int MplAutopilot;
+	int MplAutohost;
+	int MplAutojoin;
+	const char *MplAutomission;
 	int MplWatchW, MplWatchH;
 #ifdef USE_TRACKER
 	const char *MplTrackerAddr;

@@ -317,7 +317,7 @@ int digi_audio_find_channel(int soundno)
 //added on 980905 by adb from original source to make sfx volume work
 void digi_audio_set_digi_volume( int dvolume )
 {
-	dvolume = fixmuldiv( dvolume, SOUND_MAX_VOLUME, 0x7fff);
+	dvolume = fixmuldiv( dvolume, SOUND_MAX_VOLUME, 0x7fff) * Watch_volume / 100;
 	if ( dvolume > SOUND_MAX_VOLUME )
 		digi_volume = SOUND_MAX_VOLUME;
 	else if ( dvolume < 0 )

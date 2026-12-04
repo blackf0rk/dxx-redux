@@ -641,6 +641,10 @@ int udp_tracker_init()
 
 	while (tracker_port <= 1024)
 		tracker_port = d_rand() % 0xffff;
+	// Copies started on one PC pick the same "random" port (the same seed): test games (-autohost, -autojoin) and
+	// watchers (-watch, more than one at once) take any free one
+	if (GameArg.MplAutohost || GameArg.MplAutojoin || GameArg.MplWatch)
+		tracker_port = 0;
 
 	// Zero it out
 	memset( &TrackerSocket, 0, sizeof( TrackerSocket ) );
@@ -795,6 +799,7 @@ typedef struct direct_join
 	char addrbuf[128];
 	char portbuf[6];
 	ubyte join_as_obs;
+	int auto_tried; // testing (-autojoin): connected without asking
 } direct_join;
 
 
@@ -1067,7 +1072,9 @@ int net_udp_game_connect(direct_join *dj)
 {
 	// Get full game info so we can show it.
 
-	// Timeout after 10 seconds
+	// Timeout after 10 seconds (testing, -autojoin: the host may not be up yet, so keep trying)
+	if (GameArg.MplAutojoin && timer_query() >= dj->start_time + (F1_0*10))
+		dj->start_time = timer_query();
 	if (timer_query() >= dj->start_time + (F1_0*10))
 	{
 		nm_messagebox(TXT_ERROR,1,TXT_OK,"No response by host.\n\nPossible reasons:\n* No game on this IP (anymore)\n* Port of Host not open\n  or different\n* Host uses a game version\n  I do not understand");
@@ -1142,6 +1149,12 @@ static int manual_join_game_handler(newmenu *menu, d_event *event, direct_join *
 			break;
 			
 		case EVENT_IDLE:
+			// For testing (-autojoin): connect to the address given, once
+			if (GameArg.MplAutojoin && !dj->connecting && !dj->auto_tried)
+			{
+				dj->auto_tried = 1;
+				watch_press_enter();
+			}
 			if (dj->connecting)
 			{
 				if (net_udp_game_connect(dj))
@@ -1218,6 +1231,7 @@ void net_udp_manual_join_game()
 	if (!dj)
 		return;
 	dj->connecting = 0;
+	dj->auto_tried = 0;
 	dj->addrbuf[0] = '\0';
 	dj->portbuf[0] = '\0';
 	
@@ -1510,6 +1524,7 @@ void net_udp_list_join_game()
 	if (!dj)
 		return;
 	dj->connecting = 0;
+	dj->auto_tried = 0;
 	dj->addrbuf[0] = '\0';
 	dj->portbuf[0] = '\0';
 
@@ -3724,13 +3739,30 @@ int net_udp_start_poll( newmenu *menu, d_event *event, void *userdata )
 	newmenu_item *menus = newmenu_get_items(menu);
 	int nitems = newmenu_get_nitems(menu);
 	int i,n,nm;
+	static fix64 auto_ready;
 
+	if (event->type == EVENT_WINDOW_CLOSE)
+		auto_ready = 0; // once per game: the next one starts the same way
 	if (event->type != EVENT_WINDOW_DRAW)
 		return 0;
 	
 	userdata = userdata;
 	
 	Assert(Network_status == NETSTAT_STARTING);
+
+	// For testing (-autohost): begin a moment after a second pilot comes in
+	if (GameArg.MplAutohost && auto_ready >= 0)
+	{
+		if (N_players < 2)
+			auto_ready = 0;
+		else if (!auto_ready)
+			auto_ready = timer_query();
+		else if (timer_query() - auto_ready > F1_0)
+		{
+			auto_ready = -1;
+			watch_press_enter();
+		}
+	}
 
 	for (i=1; i<nitems; i++ ) {
 		if ( (i>= N_players) && (menus[i].value) ) {
@@ -4163,6 +4195,19 @@ int net_udp_game_param_handler( newmenu *menu, d_event *event, param_opt *opt )
 {
 	newmenu_item *menus = newmenu_get_items(menu);
 	int citem = newmenu_get_citem(menu);
+	static int auto_started;
+
+	// For testing (-autohost): Start Game, once a game, off the tracker (its warning would stop everything)
+	if (event->type == EVENT_WINDOW_CLOSE)
+		auto_started = 0;
+	if (GameArg.MplAutohost && !auto_started && event->type == EVENT_IDLE && citem == opt->start_game)
+	{
+		auto_started = 1;
+#ifdef USE_TRACKER
+		Netgame.Tracker = 0;
+#endif
+		watch_press_enter();
+	}
 
 	switch (event->type)
 	{
@@ -5665,7 +5710,8 @@ void net_udp_do_frame(int force, int listen)
 			iLastQuery = 0;
 			iAttempts = 0;
 			
-			// Warn
+			// Warn (not a test game's bots: it would stop them)
+			if (!GameArg.MplAutohost && !GameArg.MplAutopilot)
 			nm_messagebox( TXT_WARNING, 1, TXT_OK, "No response from tracker!\nPossible causes:\nTracker is down\nYour port is likely not open!\n\nTracker: %s\nGame port: %s", GameArg.MplTrackerAddr, UDP_MyPort );
 		}
 	}
@@ -7698,6 +7744,8 @@ int net_udp_show_game_info()
 	int c;
 	netgame_info *netgame = &Netgame;
 
+	if (GameArg.MplAutojoin)
+		return 1; // testing: join as a pilot
 	memset(info,0,sizeof(char)*256);
 
 	info+=sprintf(info,"\nConnected to\n\"%s\"\n",netgame->game_name);

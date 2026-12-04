@@ -122,6 +122,7 @@ void digi_end_sound(int channel) { fptr_end_sound(channel); }
 int  digi_is_sound_playing(int soundno) { return fptr_is_sound_playing(soundno); }
 int  digi_is_channel_playing(int channel) { return fptr_is_channel_playing(channel); }
 void digi_stop_all_channels() { fptr_stop_all_channels(); }
+int Watch_volume = 100;
 void digi_set_digi_volume(int dvolume) { fptr_set_digi_volume(dvolume); }
 
 #ifndef NDEBUG
@@ -148,7 +149,7 @@ static int firstplay = 1;
 
 void digi_win32_set_midi_volume( int mvolume )
 {
-	hmp_setvolume(cur_hmp, mvolume*MIDI_VOLUME_SCALE/8);
+	hmp_setvolume(cur_hmp, mvolume*MIDI_VOLUME_SCALE/8 * Watch_volume/100);
 }
 
 int digi_win32_play_midi_song( char * filename, int loop )

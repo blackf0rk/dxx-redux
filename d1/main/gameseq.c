@@ -975,7 +975,9 @@ int AdvanceLevel(int secret_flag)
 		if ((Newdemo_state == ND_STATE_RECORDING) || (Newdemo_state == ND_STATE_PAUSED))
 			newdemo_stop_recording(0);
 
-		do_end_briefing_screens(Ending_text_filename);
+		// Not for a watcher or a test bot: nobody there to press a key
+		if (!GameArg.MplWatch && !GameArg.MplAutopilot)
+			do_end_briefing_screens(Ending_text_filename);
 
 		return 1;
 

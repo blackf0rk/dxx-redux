@@ -23,6 +23,27 @@ void watch_frame(void);
 struct vms_angvec;
 void watch_look(struct vms_angvec *a);
 
+// Once a frame, just after it's drawn: where the pilots are in it, for the app's markers
+void watch_marks(void);
+struct object;
+struct vms_vector;
+void watch_steady(struct object *viewer, struct vms_vector *off);
+
+// For testing (-autopilot): a pilot's ship flies itself around the level and fights whoever it meets
+void watch_autopilot(void);
+
+// For testing (-autohost, -autojoin): presses Enter, as if typed, for a menu to go on by itself
+void watch_press_enter(void);
+void watch_auto_start(void);
+void watch_scores(int on);
+void watch_chat(int pnum, const char *text);
+void watch_obs_chat(const char *text);
+struct object;
+void watch_shot(const struct object *shooter, int weapon_id);
+void watch_damage(int victim, fix amount, int killer_type, int killer_id, int damage_type, int source_id);
+void watch_kill(int killer, int killed);
+int watch_notice(const char *title, const char *text);
+
 #endif
 
 #endif

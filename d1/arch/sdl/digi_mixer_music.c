@@ -17,6 +17,8 @@
 #include "u_mem.h"
 #include "console.h"
 
+extern int Watch_volume; // digi.h
+
 #ifdef _WIN32
 extern int digi_win32_play_midi_song( char * filename, int loop );
 #endif
@@ -125,7 +127,7 @@ void mix_free_music()
 void mix_set_music_volume(int vol)
 {
 	vol *= MIX_MAX_VOLUME/8;
-	Mix_VolumeMusic(vol);
+	Mix_VolumeMusic(vol * Watch_volume / 100);
 }
 
 void mix_stop_music()
