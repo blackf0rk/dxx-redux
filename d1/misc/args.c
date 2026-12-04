@@ -187,11 +187,16 @@ void ReadCmdArgs(void)
 	GameArg.MplNoDmdb		= FindArg("-nodmdb");
 	GameArg.MplWatch		= FindArg("-watch");
 	GameArg.MplWatchHost		= get_str_arg("-watch_host", NULL);
+	GameArg.MplJoin			= get_str_arg("-join", NULL);
 	GameArg.MplWatchControl		= get_int_arg("-watch_control", 0);
 	GameArg.MplAutopilot		= FindArg("-autopilot");
 	GameArg.MplAutohost		= FindArg("-autohost");
 	GameArg.MplAutojoin		= FindArg("-autojoin");
 	GameArg.MplAutomission		= get_str_arg("-automission", NULL);
+	if (GameArg.MplWatch)
+		GameArg.MplJoin = NULL; // one or the other: watching wins
+	if (GameArg.MplJoin)
+		GameArg.SysNoTitles = 1; // straight in, no intro screens
 	if (GameArg.MplWatch)
 	{
 		const char *size = get_str_arg("-watch_size", NULL);

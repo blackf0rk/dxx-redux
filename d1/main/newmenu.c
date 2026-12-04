@@ -1634,7 +1634,7 @@ int nm_messagebox1( char *title, int (*subfunction)(newmenu *menu, d_event *even
 	Assert(strlen(nm_text) < MESSAGEBOX_TEXT_SIZE);
 
 #ifdef USE_UDP
-	if (watch_notice(title, nm_text))
+	if (watch_notice(title, nm_text, nchoices))
 		return nchoices == 1 ? 0 : -1; // OK; or, given a choice, as if Esc
 #endif
 	return newmenu_do( title, nm_text, nchoices, nm_message_items, subfunction, userdata );
@@ -1665,7 +1665,7 @@ int nm_messagebox( char *title, int nchoices, ... )
 	Assert(strlen(nm_text) < MESSAGEBOX_TEXT_SIZE );
 
 #ifdef USE_UDP
-	if (watch_notice(title, nm_text))
+	if (watch_notice(title, nm_text, nchoices))
 		return nchoices == 1 ? 0 : -1; // OK; or, given a choice, as if Esc
 #endif
 	return newmenu_do( title, nm_text, nchoices, nm_message_items, NULL, NULL );

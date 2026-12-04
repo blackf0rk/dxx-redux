@@ -1008,7 +1008,7 @@ int game_handler(window *wind, d_event *event, void *data)
 		{
 			int rval = ReadControls(event);
 #ifdef USE_UDP
-			if (GameArg.MplWatch)
+			if (GameArg.MplWatch || GameArg.MplJoin)
 				watch_frame(); // may close the game window, so last
 #endif
 			return rval;

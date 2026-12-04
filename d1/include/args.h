@@ -71,6 +71,7 @@ typedef struct Arg
 	int MplNoDmdb;
 	int MplWatch;
 	const char *MplWatchHost;
+	const char *MplJoin;
 	int MplWatchControl;
 	int MplAutopilot;
 	int MplAutohost;

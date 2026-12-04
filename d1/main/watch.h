@@ -1,5 +1,6 @@
 /*
  * Watch mode (-watch): open straight into a netgame as an observer, found through the tracker.
+ * Join mode (-join): the same, into one game as the pilot, for the Descent Connect app.
  */
 
 #ifndef _WATCH_H
@@ -42,7 +43,10 @@ struct object;
 void watch_shot(const struct object *shooter, int weapon_id);
 void watch_damage(int victim, fix amount, int killer_type, int killer_id, int damage_type, int source_id);
 void watch_kill(int killer, int killed);
-int watch_notice(const char *title, const char *text);
+// A message box the app says instead (watching; joining, before the game: -join). Returns 1 if it did.
+int watch_notice(const char *title, const char *text, int nchoices);
+// Each frame of the lobby screen, joining (-join): returns 1 when the app said to leave
+int watch_lobby(void);
 
 #endif
 

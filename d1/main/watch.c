@@ -6,6 +6,12 @@
  * host lets it in. Hosts don't say whether they take observers, so asking is the only way to know;
  * a host that turns us away is skipped for a while. When the game closes (it ended, or the viewer
  * picked another game from the Esc menu), the watch screen comes back and carries on.
+ *
+ * Join mode (-join <host[:port]>) uses the same screen and steps to join one game as a pilot, for an app
+ * that runs the game for its player (Descent Connect): with the player's own pilot (-pilot, made if it's
+ * new), straight in, a game in its lobby too. It tells the app how it's going on the same control channel
+ * (-watch_control), and the game's message boxes go to the app until the player is in the game. It doesn't
+ * move on to other games: if it can't join, it says why and quits, and when the game is over, it quits too.
  */
 
 #ifdef USE_UDP
@@ -77,7 +83,12 @@ int udp_tracker_reqgames();
 
 static void stats_reset(void);
 
-enum { WS_IDLE, WS_SCANNING, WS_CONNECTING, WS_JOINING, WS_WATCHING, WS_WAITING };
+enum { WS_IDLE, WS_SCANNING, WS_CONNECTING, WS_JOINING, WS_WATCHING, WS_WAITING, WS_FAILED };
+
+#define JOIN_FAILED_SHOW (F1_0*2)    // join mode: how long a failure is told to the app before quitting
+
+// Join mode (-join): playing, not watching
+#define Play (GameArg.MplJoin != NULL)
 
 typedef struct watch_skip
 {
@@ -108,6 +119,7 @@ static struct
 	                   // starting another, so it's waited for (quickly), not given up on
 	char notice[200];  // the game's last message box, which the app shows instead (watch_notice)
 	fix64 notice_at;
+	int lobby;         // join mode: waiting in the game's lobby for its host to start it (watch_lobby)
 } Watch;
 
 static int same_addr(struct _sockaddr *a, struct _sockaddr *b)
@@ -155,13 +167,21 @@ static int skipped(struct _sockaddr *addr)
 	return 0;
 }
 
-// The viewer's pilot: -pilot if given, otherwise a "watcher" pilot made on first use
+// The viewer's pilot: -pilot if given, otherwise a "watcher" pilot made on first use. Joining, the player's own
+// pilot (-pilot), made with the game's defaults if they have none yet.
 static void watch_pilot(void)
 {
 	char filename[PATH_MAX];
 
 	if (Players[Player_num].callsign[0])
 		return;
+	if (Play && GameArg.SysPilot && GameArg.SysPilot[0])
+	{
+		snprintf(Players[Player_num].callsign, CALLSIGN_LEN + 1, "%s", GameArg.SysPilot);
+		if (new_player_config())
+			write_player_file();
+		return;
+	}
 	strncpy(Players[Player_num].callsign, WATCH_PILOT, CALLSIGN_LEN);
 	Players[Player_num].callsign[CALLSIGN_LEN] = 0;
 	snprintf(filename, sizeof(filename), GameArg.SysUsePlayersDir ? "Players/%s.plr" : "%s.plr", WATCH_PILOT);
@@ -181,14 +201,14 @@ static int open_network(void)
 	memset(&GBcast, 0, sizeof(GBcast));
 	udp_dns_filladdr(UDP_BCAST_ADDR, UDP_PORT_DEFAULT, &GBcast);
 
-	// -watch_host, looked up once the network is up (Windows can't before)
-	if (GameArg.MplWatchHost && !Watch.have_direct)
+	// -watch_host (or -join), looked up once the network is up (Windows can't before)
+	if ((GameArg.MplWatchHost || Play) && !Watch.have_direct)
 	{
 		char host[128];
 		char *colon;
 		int port = UDP_PORT_DEFAULT;
 
-		snprintf(host, sizeof(host), "%s", GameArg.MplWatchHost);
+		snprintf(host, sizeof(host), "%s", Play ? GameArg.MplJoin : GameArg.MplWatchHost);
 		colon = strrchr(host, ':');
 		if (colon)
 		{
@@ -225,14 +245,35 @@ static void ask_for_games(void)
 #endif
 }
 
+// Join mode: the game can't be joined. Says why (the app shows it, with the game's own message, if it had one), and
+// quits a moment later (watch_poll, WS_FAILED).
+static void join_fail(const char *a, const char *b)
+{
+	set_status(a, b, "");
+	net_udp_close();
+	Watch.lobby = 0;
+	Watch.state = WS_FAILED;
+	Watch.since = timer_query();
+}
+
 static void scan(void)
 {
 	if (!open_network())
 	{
+		if (Play)
+		{
+			join_fail("Can't open the network port.", "Is the game already running?");
+			return;
+		}
 		set_status("Can't open the network port.", "Is the game already running?", "Esc: quit");
 		Watch.retry = WATCH_RETRY_TIME;
 		Watch.state = WS_WAITING;
 		Watch.since = timer_query();
+		return;
+	}
+	if (Play && !Watch.have_direct)
+	{
+		join_fail("Can't find the game's address:", GameArg.MplJoin);
 		return;
 	}
 	num_active_udp_games = 0;
@@ -240,7 +281,9 @@ static void scan(void)
 	ask_for_games();
 	Watch.state = WS_SCANNING;
 	Watch.since = Watch.last_request = timer_query();
-	if (Watch.have_direct)
+	if (Play)
+		set_status("Looking for the game...", "", "Esc: cancel");
+	else if (Watch.have_direct)
 		set_status("Asking to watch:", "", "Esc: quit");
 	else
 		set_status("Looking for games to watch...", "", "Esc: quit");
@@ -259,7 +302,20 @@ static void connect_to(struct _sockaddr *addr, const char *name)
 	Watch.state = WS_CONNECTING;
 	Watch.since = timer_query();
 	Watch.last_request = 0;
-	set_status("Asking to watch:", name, "Esc: quit");
+	if (Play)
+		set_status("Asking to join:", name, "Esc: cancel");
+	else
+		set_status("Asking to watch:", name, "Esc: quit");
+}
+
+// Join mode: the game is between levels, so it's asked again in a moment
+static void join_later(const char *name)
+{
+	set_status("Waiting for the next level:", name, "Esc: cancel");
+	net_udp_close();
+	Watch.retry = WATCH_FORMING_TIME;
+	Watch.state = WS_WAITING;
+	Watch.since = timer_query();
 }
 
 // Tries the next game from the last scan, or waits and scans again
@@ -273,6 +329,16 @@ static void try_next(void)
 			connect_to(&Watch.games[Watch.candidate].game_addr, Watch.games[Watch.candidate].game_name);
 			return;
 		}
+
+	// Joining, there's only the one game
+	if (Play)
+	{
+		if (Watch.num_forming)
+			join_later(Watch.forming);
+		else
+			join_fail("The game didn't answer.", "It may have ended.");
+		return;
+	}
 
 	Watch.retry = WATCH_RETRY_TIME;
 	if (Watch.num_forming)
@@ -319,6 +385,12 @@ static void take_games(void)
 
 		if (g->program_iver[0] != DXX_VERSION_MAJORi || g->program_iver[1] != DXX_VERSION_MINORi || g->program_iver[2] != DXX_VERSION_MICROi)
 			continue;
+		// A pilot joins a game in its lobby too
+		if (Play && g->game_status == NETSTAT_STARTING)
+		{
+			Watch.games[Watch.num_games++] = *g;
+			continue;
+		}
 		if (g->game_status == NETSTAT_STARTING || g->game_status == NETSTAT_ENDLEVEL)
 		{
 			// Not joinable yet: an observer asking now would take a player's place in the lobby
@@ -335,6 +407,11 @@ static void take_games(void)
 
 static void join_failed(void)
 {
+	if (Play)
+	{
+		join_fail("Couldn't join the game.", "");
+		return;
+	}
 	skip_add(&Watch.host);
 	Watch.candidate++;
 	if (!open_network())
@@ -377,12 +454,22 @@ static void watch_poll(void)
 			net_udp_listen();
 			if (Netgame.protocol.udp.valid == -1 || now >= Watch.since + WATCH_CONNECT_TIME)
 			{
-				join_failed();
+				if (Play && Netgame.protocol.udp.valid == -1)
+					join_fail("The game runs another version.", "");
+				else if (Play)
+					join_fail("The game didn't answer.", "It may have ended.");
+				else
+					join_failed();
 				break;
 			}
 			if (Netgame.protocol.udp.valid != 1)
 				break;
-			if (Netgame.game_status != NETSTAT_PLAYING)
+			if (Play && Netgame.game_status == NETSTAT_ENDLEVEL)
+			{
+				join_later(Netgame.game_name);
+				break;
+			}
+			if (Netgame.game_status != NETSTAT_PLAYING && !(Play && Netgame.game_status == NETSTAT_STARTING))
 			{
 				join_failed();
 				break;
@@ -391,12 +478,14 @@ static void watch_poll(void)
 				char text[100];
 
 				snprintf(text, sizeof(text), "%.30s", Netgame.mission_title);
-				set_status("Joining as an observer:", Netgame.game_name, text);
+				set_status(Play ? "Joining:" : "Joining as an observer:", Netgame.game_name, text);
 			}
 			Watch.state = WS_JOINING;
 			// If joining fails once the level has loaded, closing the game window comes back to the main
-			// loop without returning here; the next poll finds WS_JOINING and moves on.
-			net_udp_do_join_game(1);
+			// loop without returning here; the next poll finds WS_JOINING and moves on. Joining a game in its
+			// lobby, this waits there (net_udp_wait_for_sync, watch_lobby) until the host starts it.
+			net_udp_do_join_game(Play ? 0 : 1);
+			Watch.lobby = 0;
 			if (Game_wind)
 			{
 				// In the game; when its window closes, the next poll finds WS_WATCHING
@@ -414,6 +503,12 @@ static void watch_poll(void)
 			break;
 
 		case WS_WATCHING:
+			// Joining: the game closed (it's over, or the player left it), so the app takes over again
+			if (Play)
+			{
+				Watch.quit = 1;
+				break;
+			}
 			// The game closed: it ended, we were dropped, or the viewer picked something in the Esc menu
 			if (Watch.turned_away)
 				skip_add(&Watch.host);
@@ -442,6 +537,12 @@ static void watch_poll(void)
 		case WS_WAITING:
 			if (now >= Watch.since + Watch.retry)
 				scan();
+			break;
+
+		case WS_FAILED:
+			// Long enough for the app to hear why
+			if (now >= Watch.since + JOIN_FAILED_SHOW)
+				Watch.quit = 1;
 			break;
 
 		default:
@@ -956,9 +1057,12 @@ static int Scores_up; // the scores screen between levels or at the end (kmatrix
 static const char *phase_name(void)
 {
 	if (Game_wind && Watch.state == WS_WATCHING)
-		return Scores_up ? "scores" : "watching";
+		return Scores_up ? "scores" : Play ? "playing" : "watching";
+	if (Watch.lobby && !Game_wind)
+		return "lobby"; // joining: in the game's lobby, waiting for its host to start it
 	switch (Watch.state)
 	{
+		case WS_FAILED:     return "failed";
 		case WS_SCANNING:   return "scanning";
 		case WS_CONNECTING: return "connecting";
 		case WS_JOINING:    return "joining";
@@ -2769,6 +2873,10 @@ static void ctl_command(char *cmd)
 	while (len && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r' || cmd[len - 1] == ' '))
 		cmd[--len] = 0;
 
+	// Joining, the player has the game: the app can only end it
+	if (Play && strcmp(cmd, "quit"))
+		return;
+
 	if (!strncmp(cmd, "follow ", 7))
 	{
 		int n = atoi(cmd + 7);
@@ -3143,11 +3251,15 @@ static void ctl_tick(void)
 // A message box the game was about to show (newmenu.c, nm_messagebox): with the app in charge (-watch_control)
 // nobody is there to press OK on it, and it would sit over the picture, so the app says it instead, a while. Returns
 // 1 when the box is taken care of (the caller skips it).
-int watch_notice(const char *title, const char *text)
+int watch_notice(const char *title, const char *text, int nchoices)
 {
 	char *c;
 
-	if (!GameArg.MplWatch || GameArg.MplWatchControl <= 0)
+	if (!(GameArg.MplWatch || Play) || GameArg.MplWatchControl <= 0)
+		return 0;
+	// Joining, only on the way in (the app says why it couldn't join), and only a notice: in the game, or given a
+	// choice, it's the player's to answer
+	if (Play && (Game_wind || nchoices != 1))
 		return 0;
 	snprintf(Watch.notice, sizeof(Watch.notice), "%s%s%s", title && *title ? title : "", title && *title ? ": " : "",
 	         text ? text : "");
@@ -3295,9 +3407,30 @@ void watch_scores(int on)
 	apply_size();
 }
 
+// Join mode, each frame of the lobby screen while waiting for the host to start the game (net_udp_sync_poll): the
+// game's own loop doesn't run there. Returns 1 when the app said to quit (leave the lobby).
+int watch_lobby(void)
+{
+	if (!Play)
+		return 0;
+	Watch.lobby = 1;
+	ctl_tick();
+	return Watch.quit;
+}
+
 void watch_frame(void)
 {
 	ctl_tick();
+	if (Play)
+	{
+		// The player's own game: only the app's quit
+		if (Ctl.close_game && Game_wind)
+		{
+			Ctl.close_game = 0;
+			window_close(Game_wind);
+		}
+		return;
+	}
 	look_frame();
 	auto_frame();
 	apply_size();
@@ -3327,7 +3460,8 @@ static int watch_handler(newmenu *menu, d_event *event, void *userdata)
 			Ctl.close_game = 0;
 			break;
 		case EVENT_WINDOW_DRAW:
-			if (GameArg.MplWatchControl > 0)
+			// Joining, the player sees how it's going here too
+			if (GameArg.MplWatchControl > 0 && !Play)
 			{
 				// The app covers this screen with its own: draw nothing that could show through
 				gr_set_current_canvas(NULL);
@@ -3359,10 +3493,10 @@ void watch_start(void)
 		Watch.items[i].text = Watch.line[i];
 	}
 	// The menu takes its width from its first text, so start with a wide line
-	set_status("Looking for games to watch...", "                                ", "Esc: quit");
+	set_status(Play ? "Joining..." : "Looking for games to watch...", "                                ", "Esc: quit");
 	Watch.state = WS_IDLE;
 	Game_mode = GM_GAME_OVER;
-	newmenu_do3("WATCH", NULL, 3, Watch.items, watch_handler, NULL, 0, NULL);
+	newmenu_do3(Play ? "JOIN" : "WATCH", NULL, 3, Watch.items, watch_handler, NULL, 0, NULL);
 }
 
 void watch_turned_away(void)

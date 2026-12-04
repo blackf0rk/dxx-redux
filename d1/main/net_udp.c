@@ -643,7 +643,7 @@ int udp_tracker_init()
 		tracker_port = d_rand() % 0xffff;
 	// Copies started on one PC pick the same "random" port (the same seed): test games (-autohost, -autojoin) and
 	// watchers (-watch, more than one at once) take any free one
-	if (GameArg.MplAutohost || GameArg.MplAutojoin || GameArg.MplWatch)
+	if (GameArg.MplAutohost || GameArg.MplAutojoin || GameArg.MplWatch || GameArg.MplJoin)
 		tracker_port = 0;
 
 	// Zero it out
@@ -3716,6 +3716,10 @@ int net_udp_sync_poll( newmenu *menu, d_event *event, void *userdata )
 		rval = -2;
 
 	if (Network_status != NETSTAT_WAITING)	// Status changed to playing, exit the menu
+		rval = -2;
+
+	// Joining from the app (-join): it hears that we're in the lobby, and can say to leave it
+	if (watch_lobby())
 		rval = -2;
 
 	if (Network_status != NETSTAT_MENU && !Network_rejoined && (timer_query() > t1+F1_0*2))
