@@ -5251,7 +5251,15 @@ int net_udp_start_game(void)
 	Endlevel_sequence = Control_center_destroyed = 0; 
     Netgame.game_status = NETSTAT_STARTING;
 	Netgame.numplayers = 0;
-	Netgame.numobservers = 0; 
+	Netgame.numobservers = 0;
+	// For testing (-autohost): a test game can always be watched, whatever the pilot's saved settings say (with
+	// observers, a game takes 7 pilots at most: net_udp_game_param_handler)
+	if (GameArg.MplAutohost && Netgame.max_numobservers == 0)
+	{
+		Netgame.max_numobservers = 2;
+		if (Netgame.max_numplayers > 7)
+			Netgame.max_numplayers = 7;
+	}
 	net_udp_set_game_mode(Netgame.gamemode, 0);
 	Netgame.players[0].protocol.udp.isyou = 1; // I am Host. I need to know that y'know? For syncing later.
 
