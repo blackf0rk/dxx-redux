@@ -2798,6 +2798,29 @@ int observer_draw_player_card(int pnum, int color, int x, int y) {
 
 			y += sh + 1;
 		}
+
+		// Ping to the host, from the host's list (F6 hides it); the host's own pilot has none
+		if (Show_network_stats && observer_has_pings()) {
+			char ping[8];
+
+			y += 2;
+
+			gr_set_fontcolor(BM_XRGB(25, 25, 25), -1);
+			gr_printf(x + 3, y, "%s", pnum == multi_who_is_master() ? "HOST" : "PING");
+
+			if (pnum != multi_who_is_master()) {
+				snprintf(ping, sizeof(ping), "%d", Netgame.players[pnum].ping);
+				if (Netgame.players[pnum].ping > 100)
+					fontcolor_bad();
+				else
+					fontcolor_good();
+				gr_get_string_size(ping, &sw, &sh, &saw);
+				gr_printf(x + OBS_PLAYER_CARD_WIDTH - 1 - sw, y, "%s", ping);
+			}
+
+			gr_get_string_size("PING", &sw, &sh, &saw);
+			y += sh + 1;
+		}
 	}
 
 	// Draw box around card if we are observing this player.

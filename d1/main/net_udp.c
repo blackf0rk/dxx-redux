@@ -114,6 +114,7 @@ void net_udp_do_refuse_stuff (UDP_sequence_packet *their);
 void net_udp_read_sync_packet( ubyte * data, int data_len, struct _sockaddr sender_addr );
 void net_udp_read_object_packet( ubyte *data );
 void net_udp_ping_frame(fix64 time);
+static void net_udp_obs_ping_frame(fix64 time);
 void net_udp_p2p_ping_frame(fix64 time); 
 void net_udp_process_ping(ubyte *data, int data_len, struct _sockaddr sender_addr);
 void net_udp_process_pong(ubyte *data, int data_len, struct _sockaddr sender_addr);
@@ -5677,6 +5678,7 @@ void net_udp_do_frame(int force, int listen)
 	} else {
 		net_udp_ping_frame(time);
 	}
+	net_udp_obs_ping_frame(time);
 
 	clean_pdata(time); 
 
@@ -7274,14 +7276,51 @@ void net_udp_ping_frame(fix64 time)
 	}
 }
 
+fix64 Obs_ping_time = 0; // when an observer last got the host's ping list
+
+// Whether this observer has the pilots' pings: the host sends them every second, older hosts not at all
+int observer_has_pings(void)
+{
+	return is_observer() && Obs_ping_time && timer_query() - Obs_ping_time < F1_0 * 5;
+}
+
+// The host sends its ping list to observers every second, whichever protocol the game uses (with the retro protocol
+// the players ping each other instead, and net_udp_ping_frame never runs): observers show each pilot's ping and
+// don't answer it. The list is the host's own round trip to each player.
+static void net_udp_obs_ping_frame(fix64 time)
+{
+	static fix64 PingTime = 0;
+	ubyte buf[UPID_PING_SIZE];
+	int len = 0, i;
+
+	if (!multi_i_am_master() || !Netgame.max_numobservers || PingTime + F1_0 >= time)
+		return;
+
+	memset(buf, 0, sizeof(buf));
+	buf[len] = UPID_PING;							len++;
+	memcpy(&buf[len], &time, 8);						len += 8;
+	for (i = 1; i < MAX_PLAYERS; i++)
+	{
+		PUT_INTEL_INT(buf + len, Players[i].connected ? Netgame.players[i].ping : 0);	len += 4;
+	}
+	for (i = 0; i < Netgame.max_numobservers && i < MAX_OBSERVERS; i++)
+	{
+		if (!Netgame.observers[i].connected)
+			continue;
+		dxx_sendto (UDP_Socket[0], buf, sizeof(buf), 0, (struct sockaddr *)&Netgame.observers[i].protocol.udp.addr, sizeof(struct _sockaddr));
+	}
+	PingTime = time;
+}
+
 // Got a PING from host. Apply the pings to our players and respond to host.
 void net_udp_process_ping(ubyte *data, int data_len, struct _sockaddr sender_addr)
 {
 	fix64 host_ping_time = 0;
 	ubyte buf[UPID_PONG_SIZE];
 	int i, len = 0;
-// 
-	if (memcmp((struct _sockaddr *)&Netgame.players[0].protocol.udp.addr, (struct _sockaddr *)&sender_addr, sizeof(struct _sockaddr)))
+
+	// Address and port only, as is_master_ip: the whole struct's padding can differ (a watcher fills in the host's)
+	if (!is_master_ip(sender_addr))
 		return;
 
 										len++; // Skip UPID byte;
@@ -7294,6 +7333,12 @@ void net_udp_process_ping(ubyte *data, int data_len, struct _sockaddr sender_add
 	// Since the host doesn't send packets as an observer, ensure that clients don't disconnect thinking the host is dead.
 	if (Netgame.host_is_obs) {
 		Netgame.players[0].LastPacketTime = timer_query();
+	}
+
+	// An observer only keeps the list: the host measures players, not observers
+	if (is_observer()) {
+		Obs_ping_time = timer_query();
+		return;
 	}
 	
 	buf[0] = UPID_PONG;
@@ -7309,10 +7354,10 @@ void net_udp_process_pong(ubyte *data, int data_len, struct _sockaddr sender_add
 	fix64 client_pong_time = 0;
 	int i = 0;
 	
-	if (memcmp((struct _sockaddr *)&sender_addr, (struct _sockaddr *)&Netgame.players[data[1]].protocol.udp.addr, sizeof(struct _sockaddr)))
+	if (data[1] >= MAX_PLAYERS || data[1] < 1)
 		return;
 
-	if (data[1] >= MAX_PLAYERS || data[1] < 1)
+	if (memcmp((struct _sockaddr *)&sender_addr, (struct _sockaddr *)&Netgame.players[data[1]].protocol.udp.addr, sizeof(struct _sockaddr)))
 		return;
 
 	if (i == MAX_PLAYERS)

@@ -187,5 +187,6 @@ typedef struct connection_status {
 } connection_status;
 
 extern int Observer_num;
+int observer_has_pings(void);
 
 void netgame_set_defaults(void);
