@@ -954,23 +954,31 @@ int dmdb_fetch_mission(const char *mission_name, const ubyte *sha256)
 			found[0].name, found[0].authors, found[0].year[0] ? ", " : "", found[0].year, size) != 0)
 			return 0;
 	}
+	else if (GameArg.MplWatch)
+	{
+		// Several missions have the name, and watching has nobody to ask (the app covers this screen): DMDB's first.
+		// If it's another mission by the same name, the level check says so and watch mode moves on.
+		pick = 0;
+	}
 	else
 	{
-		// Only the name is known, and several missions have it: the player picks.
+		// Only the name is known, and several missions have it: the player picks. Short lines, so the menu fits
+		// the screen (the game's menu font is wide).
 		newmenu_item items[MAX_CANDIDATES];
-		char labels[MAX_CANDIDATES][128];
+		char labels[MAX_CANDIDATES][64];
 		char subtitle[128];
 		int i;
 
 		for (i = 0; i < count; i++)
 		{
-			snprintf(labels[i], sizeof(labels[i]), "%s by %.30s%s%s%s", found[i].name, found[i].authors,
+			snprintf(labels[i], sizeof(labels[i]), "%.24s%s by %.14s%s%s%s", found[i].name,
+				strlen(found[i].name) > 24 ? "..." : "", found[i].authors,
 				found[i].year[0] ? " (" : "", found[i].year, found[i].year[0] ? ")" : "");
 			memset(&items[i], 0, sizeof(items[i]));
 			items[i].type = NM_TYPE_MENU;
 			items[i].text = labels[i];
 		}
-		snprintf(subtitle, sizeof(subtitle), "The mission for that netgame (%s)\nis not installed. DMDB has these:", mission_name);
+		snprintf(subtitle, sizeof(subtitle), "Missions on DMDB named\n%.20s, for that game.\nWhich is it?", mission_name);
 		pick = newmenu_do("Download a mission", subtitle, count, items, NULL, NULL);
 		if (pick < 0 || pick >= count)
 			return 0;
