@@ -35,6 +35,9 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #define Last_secret_level	0 			// No secret levels!
 // #else
 // extern int Last_level,Last_secret_level;	//set by mission code
+
+// The checksum of a level of the current mission, as a netgame has it; -1 if it can't be read (gameseq.c)
+int level_checksum(int level_num);
 #endif
 
 // extern int Secret_level_table[MAX_SECRET_LEVELS_PER_MISSION];

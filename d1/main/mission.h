@@ -89,6 +89,7 @@ extern Mission *Current_mission; // current mission
 //loads the named mission if it exists.
 //Returns true if mission loaded ok, else false.
 int load_mission_by_name (char *mission_name);
+int load_mission_for_level(char *mission_name, int level_num, ushort checksum);
 
 // The SHA-256 of the current mission's HOG, for a netgame's joining players to find the same
 // mission; all zeros for a built-in mission or one without a HOG.

@@ -748,6 +748,30 @@ int load_mission_by_name(char *mission_name)
 	return found;
 }
 
+// Of the missions called mission_name, loads the one whose level level_num has that checksum: a host's (its game
+// info says which level it's on, and the level's checksum). Missions by the same name can be different missions,
+// or other versions of one. 1 when it's loaded; 0 if no mission has that name; -1 if some do, but none has that
+// level.
+int load_mission_for_level(char *mission_name, int level_num, ushort checksum)
+{
+	int i, found = 0;
+	mle *mission_list = build_mission_list(1);
+
+	for (i = 0; i < num_missions; i++)
+		if (!d_stricmp(mission_name, mission_list[i].filename))
+		{
+			found = -1;
+			if (load_mission(mission_list + i) && level_checksum(level_num) == checksum)
+			{
+				found = 1;
+				break;
+			}
+		}
+
+	free_mission_list(mission_list);
+	return found;
+}
+
 void mission_hog_sha256(ubyte *out)
 {
 	char buf[PATH_MAX], data[16384];

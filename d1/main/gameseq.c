@@ -567,6 +567,30 @@ char *get_level_file(int level_num)
 }
 
 // routine to calculate the checksum of the segments.
+void do_checksum_calc(ubyte *b, int len, unsigned int *s1, unsigned int *s2);
+ushort netmisc_calc_checksum();
+
+// The checksum of a level of the current mission, as a host's game info has it for its level
+// (Netgame.segments_checksum); -1 if the mission hasn't that level or it can't be read. Loads the level's mine
+// to work it out: only before a level is started (joining a game), which loads it again.
+int level_checksum(int level_num)
+{
+	char *name, path[PATH_MAX];
+
+	if (!Current_mission || level_num == 0 || level_num > Last_level || level_num < Last_secret_level)
+		return -1;
+	name = get_level_file(level_num);
+	if (!name || !name[0])
+		return -1;
+	snprintf(path, sizeof(path), "%s%s", MISSION_DIR, name);
+	// load_level stops the game if it can't open the level
+	if (!PHYSFSX_exists(name, 1) && !PHYSFSX_exists(path, 1))
+		return -1;
+	if (load_level(name))
+		return -1;
+	return netmisc_calc_checksum();
+}
+
 void do_checksum_calc(ubyte *b, int len, unsigned int *s1, unsigned int *s2)
 {
 

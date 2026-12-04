@@ -45,6 +45,8 @@ void watch_damage(int victim, fix amount, int killer_type, int killer_id, int da
 void watch_kill(int killer, int killed);
 // A message box the app says instead (watching; joining, before the game: -join). Returns 1 if it did.
 int watch_notice(const char *title, const char *text, int nchoices);
+// What getting the mission from DMDB is up to, for the app; NULL when done. Returns 1 when the app said to quit.
+int watch_progress(const char *a, const char *b);
 // Each frame of the lobby screen, joining (-join): returns 1 when the app said to leave
 int watch_lobby(void);
 

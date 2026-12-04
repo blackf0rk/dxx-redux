@@ -119,6 +119,8 @@ static struct
 	                   // starting another, so it's waited for (quickly), not given up on
 	char notice[200];  // the game's last message box, which the app shows instead (watch_notice)
 	fix64 notice_at;
+	int busy;          // getting the mission from DMDB (watch_progress)
+	char saved[3][100]; // the status lines from before that
 	int lobby;         // join mode: waiting in the game's lobby for its host to start it (watch_lobby)
 } Watch;
 
@@ -1058,6 +1060,8 @@ static const char *phase_name(void)
 {
 	if (Game_wind && Watch.state == WS_WATCHING)
 		return Scores_up ? "scores" : Play ? "playing" : "watching";
+	if (Watch.busy && !Game_wind)
+		return "downloading"; // getting the mission from DMDB (watch_progress)
 	if (Watch.lobby && !Game_wind)
 		return "lobby"; // joining: in the game's lobby, waiting for its host to start it
 	switch (Watch.state)
@@ -2873,8 +2877,9 @@ static void ctl_command(char *cmd)
 	while (len && (cmd[len - 1] == '\n' || cmd[len - 1] == '\r' || cmd[len - 1] == ' '))
 		cmd[--len] = 0;
 
-	// Joining, the player has the game: the app can only end it
-	if (Play && strcmp(cmd, "quit"))
+	// Joining, the player has the game: the app can only end it. And while the mission downloads, the game is in the
+	// middle of joining (watch_progress): only quit, which stops the download
+	if ((Play || Watch.busy) && strcmp(cmd, "quit"))
 		return;
 
 	if (!strncmp(cmd, "follow ", 7))
@@ -3246,6 +3251,34 @@ static void ctl_tick(void)
 		ctl_send_state();
 		Ctl.last_sent = now;
 	}
+}
+
+// What getting the mission from DMDB is up to (dmdb.c): the app shows it as the status, phase "downloading". NULL,
+// done: the status goes back to what it was. Runs the app's commands meanwhile; returns 1 when it said to quit.
+int watch_progress(const char *a, const char *b)
+{
+	if (!(GameArg.MplWatch || Play) || GameArg.MplWatchControl <= 0)
+		return 0;
+	if (!a)
+	{
+		if (Watch.busy)
+		{
+			Watch.busy = 0;
+			memcpy(Watch.line, Watch.saved, sizeof(Watch.line));
+			Ctl.last_sent = 0;
+			ctl_tick();
+		}
+		return Watch.quit;
+	}
+	if (!Watch.busy)
+	{
+		memcpy(Watch.saved, Watch.line, sizeof(Watch.saved));
+		Watch.busy = 1;
+		Ctl.last_sent = 0; // say it now
+	}
+	set_status(a, b, Play ? "Esc: cancel" : "Esc: quit");
+	ctl_tick();
+	return Watch.quit;
 }
 
 // A message box the game was about to show (newmenu.c, nm_messagebox): with the app in charge (-watch_control)

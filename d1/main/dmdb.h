@@ -13,7 +13,9 @@
 // its extension) on DMDB, by the host's HOG checksum when it sent one (sha256 not all zeros),
 // otherwise by name. Asks the player before downloading, then unpacks the mission into
 // missions/dmdb/<id>/. Returns 1 if a mission was installed, 0 if not (the player has been told why).
-int dmdb_fetch_mission(const char *mission_name, const ubyte *sha256);
+// checksum: the host's level's (level_num), when it's known (a game in progress), else -1. Knowing it, the game finds
+// the host's mission among several by that name by trying each.
+int dmdb_fetch_mission(const char *mission_name, const ubyte *sha256, int level_num, int checksum);
 #endif
 
 #endif

@@ -38,6 +38,10 @@
 #include "strutil.h"
 #include "vers_id.h"
 #include "args.h"
+#include "mission.h"
+#ifdef USE_UDP
+#include "watch.h"
+#endif
 
 #define DMDB_GAME        "d1"
 #define DMDB_API         "https://enspiar.com/dmdb/api/v1"
@@ -630,6 +634,19 @@ static void url_encode(const char *s, char *out, size_t outlen)
 	out[n] = 0;
 }
 
+// Says what DMDB is doing: on the game's screen, and to the app watching or joining from it (lines a and b).
+// Returns 1 when the app said to stop.
+static int progress(const char *msg, const char *a, const char *b)
+{
+	show_boxed_message((char *)msg, 0);
+#ifdef USE_UDP
+	return watch_progress(a, b);
+#else
+	(void)a; (void)b;
+	return 0;
+#endif
+}
+
 // The missions DMDB has for this netgame, most downloaded first. Returns how many (up to max), or -1
 // after telling the player what went wrong.
 static int find_missions(const char *mission_name, const ubyte *sha256, dmdb_mission *found, int max)
@@ -649,7 +666,7 @@ static int find_missions(const char *mission_name, const ubyte *sha256, dmdb_mis
 	else
 		snprintf(url, sizeof(url), "%s/files?name=%s&game=%s", DMDB_API, name, DMDB_GAME);
 
-	show_boxed_message("Looking for the mission on DMDB...", 0);
+	progress("Looking for the mission on DMDB...", "Looking for the mission on DMDB:", mission_name);
 	status = http_get(url, membuf_sink, &mb, 20);
 	con_printf(CON_DEBUG, "DMDB: GET %s: %d\n", url, status);
 	if (status == 429)
@@ -705,6 +722,7 @@ typedef struct download
 	long long got;
 	fix64 shown;
 	const char *name;
+	char line[100];
 } download;
 
 static int download_sink(void *ud, const void *data, size_t len, long long total)
@@ -719,13 +737,17 @@ static int download_sink(void *ud, const void *data, size_t len, long long total
 	d->got += len;
 	if (now - d->shown > F1_0 / 4)
 	{
-		char msg[128];
+		char msg[128], amount[64];
 		if (total > 0)
-			snprintf(msg, sizeof(msg), "Downloading %s from DMDB...\n%lld of %lld KB", d->name, d->got / 1024, total / 1024);
+			snprintf(amount, sizeof(amount), "%lld of %lld KB", d->got / 1024, total / 1024);
 		else
-			snprintf(msg, sizeof(msg), "Downloading %s from DMDB...\n%lld KB", d->name, d->got / 1024);
-		show_boxed_message(msg, 0);
+			snprintf(amount, sizeof(amount), "%lld KB", d->got / 1024);
+		snprintf(msg, sizeof(msg), "Downloading %s from DMDB...\n%s", d->name, amount);
+		snprintf(d->line, sizeof(d->line), "%.40s: %s", d->name, amount);
 		d->shown = now;
+		// The app said to stop (it's closing, or the viewer picked something else)
+		if (progress(msg, "Downloading the mission:", d->line))
+			return 0;
 	}
 	return 1;
 }
@@ -875,7 +897,7 @@ static int install_mission(const dmdb_mission *m)
 		return 0;
 	}
 
-	show_boxed_message("Unpacking the mission...", 0);
+	progress("Unpacking the mission...", "Unpacking the mission:", m->name);
 	memset(&u, 0, sizeof(u));
 	snprintf(u.dest, sizeof(u.dest), "%s", dir);
 	PHYSFSX_getRealPath(archive, real);
@@ -918,7 +940,42 @@ static void size_text(double bytes, char *out, size_t outlen)
 		snprintf(out, outlen, "%.1f MB", bytes / (1024 * 1024));
 }
 
-int dmdb_fetch_mission(const char *mission_name, const ubyte *sha256)
+static int fetch(const char *mission_name, const ubyte *sha256, int level_num, int checksum);
+
+int dmdb_fetch_mission(const char *mission_name, const ubyte *sha256, int level_num, int checksum)
+{
+	int ok = fetch(mission_name, sha256, level_num, checksum);
+#ifdef USE_UDP
+	watch_progress(NULL, NULL); // done: the app's lines go back to what they were
+#endif
+	return ok;
+}
+
+// The missions DMDB has by that name, tried in its order until one has the host's level (checksum); the ones that
+// don't stay installed (they're missions too, and the next game may be on one). 1 when the host's is loaded.
+static int fetch_matching(const char *mission_name, dmdb_mission *found, int count, int level_num, int checksum)
+{
+	int i;
+
+	for (i = 0; i < count; i++)
+	{
+		char dir[64];
+
+		// Installed already, so tried already (net_udp_do_join_game tries the installed missions first)
+		snprintf(dir, sizeof(dir), "%s/%d", DMDB_DIR, found[i].id);
+		if (PHYSFS_exists(dir))
+			continue;
+		if (!install_mission(&found[i]))
+			continue;
+		if (load_mission_for_level((char *)mission_name, level_num, (ushort)checksum) == 1)
+			return 1;
+		con_printf(CON_NORMAL, "DMDB: %s (%d) isn't the host's version of %s\n", found[i].name, found[i].id, mission_name);
+	}
+	nm_messagebox(NULL, 1, TXT_OK, "DMDB has no version of\n%s with the host's level.\nThe host may have changed it.", mission_name);
+	return 0;
+}
+
+static int fetch(const char *mission_name, const ubyte *sha256, int level_num, int checksum)
 {
 	dmdb_mission found[MAX_CANDIDATES];
 	int count, pick = 0;
@@ -943,6 +1000,15 @@ int dmdb_fetch_mission(const char *mission_name, const ubyte *sha256)
 		return 0;
 	}
 
+	if (checksum >= 0 && count > 1 && !(sha256 && !sha256_is_zero(sha256)))
+	{
+		// Several by that name, and the host's level says which: no need to ask which, only whether to download
+		if (!GameArg.MplWatch && !GameArg.MplJoin && nm_messagebox("DMDB", 2, "Download", "Cancel",
+			"The mission for that netgame\n(%s) is not installed.\n\nDMDB has %d missions by that\nname. The game will find the\nhost's among them.\n\nDownload?", mission_name, count) != 0)
+			return 0;
+		return fetch_matching(mission_name, found, count, level_num, checksum);
+	}
+
 	if (count == 1 || (sha256 && !sha256_is_zero(sha256)))
 	{
 		// One mission, or the host's exact HOG (the most downloaded mission that has it).
@@ -953,6 +1019,8 @@ int dmdb_fetch_mission(const char *mission_name, const ubyte *sha256)
 			"The mission for that netgame\nis not installed.\n\nDMDB has %s\nby %s%s%s (%s).\n\nDownload it?",
 			found[0].name, found[0].authors, found[0].year[0] ? ", " : "", found[0].year, size) != 0)
 			return 0;
+		if (checksum >= 0)
+			return fetch_matching(mission_name, found, count, level_num, checksum);
 	}
 	else if (GameArg.MplWatch)
 	{

@@ -5441,22 +5441,36 @@ int net_udp_do_join_game(ubyte join_as_obs)
 		return 0;
 	}
 
-	if (!load_mission_by_name(Netgame.mission_name))
 	{
-		int fetched = 0;
+		// A game in progress says which level it's on, and the level's checksum: of the missions by its mission's
+		// name (other missions, or other versions of it), the host's is the one with that level. In its lobby the
+		// checksum isn't set yet, so there it's the mission by that name.
+		int verify = Netgame.game_status == NETSTAT_PLAYING && Netgame.segments_checksum != 0;
+		int have = verify ? load_mission_for_level(Netgame.mission_name, Netgame.levelnum, Netgame.segments_checksum)
+		                  : load_mission_by_name(Netgame.mission_name);
+
+		if (have != 1)
+		{
+			int fetched = 0;
 #ifdef USE_DMDB
-		if (!GameArg.MplNoDmdb)
-		{
-			// If it can't get the mission, DMDB has told the player why
-			if (!dmdb_fetch_mission(Netgame.mission_name, Netgame.mission_sha256))
-				return 0;
-			fetched = load_mission_by_name(Netgame.mission_name);
-		}
+			if (!GameArg.MplNoDmdb)
+			{
+				// If it can't get the mission, DMDB has told the player why
+				if (!dmdb_fetch_mission(Netgame.mission_name, Netgame.mission_sha256, Netgame.levelnum,
+				                        verify ? Netgame.segments_checksum : -1))
+					return 0;
+				fetched = verify ? load_mission_for_level(Netgame.mission_name, Netgame.levelnum, Netgame.segments_checksum) == 1
+				                 : load_mission_by_name(Netgame.mission_name);
+			}
 #endif
-		if (!fetched)
-		{
-			nm_messagebox(NULL, 1, TXT_OK, TXT_MISSION_NOT_FOUND);
-			return 0;
+			if (!fetched)
+			{
+				if (have < 0)
+					nm_messagebox(NULL, 1, TXT_OK, "%s is installed, but not\nthe version the host has\n(its levels differ).", Netgame.mission_name);
+				else
+					nm_messagebox(NULL, 1, TXT_OK, TXT_MISSION_NOT_FOUND);
+				return 0;
+			}
 		}
 	}
 
