@@ -123,7 +123,24 @@ void PHYSFSX_init(int argc, char *argv[])
 	PHYSFS_addToSearchPath(base_dir, 1);
 	InitArgs( argc,argv );
 	PHYSFS_removeFromSearchPath(base_dir);
-	
+
+	// -userdir: the player's files (pilots, settings, downloaded missions, screenshots) go there instead of the program's
+	// folder or the usual one. An app that runs the game keeps them apart from the player's own copy of the game, and
+	// the program's folder may not be writable. The folder must exist.
+	if (GameArg.SysUserDir)
+	{
+		if (PHYSFS_getWriteDir())
+		{
+			char usual[PATH_MAX + 5];
+
+			snprintf(usual, sizeof(usual), "%s", PHYSFS_getWriteDir());
+			PHYSFS_removeFromSearchPath(usual);
+		}
+		if (!PHYSFS_setWriteDir(GameArg.SysUserDir))
+			Error("can't use %s for -userdir: %s\n", GameArg.SysUserDir, PHYSFS_getLastError());
+		PHYSFS_addToSearchPath(GameArg.SysUserDir, 0);
+	}
+
 	if (!PHYSFS_getWriteDir())
 	{
 		PHYSFS_setWriteDir(base_dir);

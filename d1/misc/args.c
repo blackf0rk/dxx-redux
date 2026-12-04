@@ -136,6 +136,7 @@ void ReadCmdArgs(void)
 	GameArg.SysHogDir = get_str_arg("-hogdir", NULL);
 	if (GameArg.SysHogDir == NULL)
 		GameArg.SysNoHogDir = FindArg("-nohogdir");
+	GameArg.SysUserDir = get_str_arg("-userdir", NULL);
 
 	GameArg.SysUsePlayersDir 	= FindArg("-use_players_dir");
 	GameArg.SysLowMem 		= FindArg("-lowmem");
