@@ -1164,6 +1164,7 @@ void GameProcessFrame(void)
 
 	if ( Newdemo_state == ND_STATE_PLAYBACK ) {
 		newdemo_playback_one_frame();
+		watch_replay_frame(); // replaying for Descent Connect: the camera follows, flies or frames the pilots
 		if ( Newdemo_state != ND_STATE_PLAYBACK )		{
 			if (Game_wind)
 				window_close(Game_wind);		// Go back to menu

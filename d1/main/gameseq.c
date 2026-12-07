@@ -1281,7 +1281,8 @@ void StartNewLevelSub(int level_num, int page_in_textures, int secret_flag)
 
 	int autodemo_enabled_for_game_mode =
 		(!(Game_mode & GM_MULTI) && PlayerCfg.AutoDemoSp) ||
-		((Game_mode & GM_MULTI) && PlayerCfg.AutoDemoMp);
+		((Game_mode & GM_MULTI) && PlayerCfg.AutoDemoMp) ||
+		((Game_mode & GM_MULTI) && is_observer() && GameArg.MplWatchRecord); // Descent Connect records what it watches
 	if (autodemo_enabled_for_game_mode && Newdemo_state != ND_STATE_RECORDING) {
 		newdemo_start_recording(1);
 	}

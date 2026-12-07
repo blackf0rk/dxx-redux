@@ -18,6 +18,7 @@
 #include "window.h"
 #include "strutil.h"
 #include "args.h"
+#include "bot.h"
 #include "timer.h"
 #include "newmenu.h"
 #include "key.h"
@@ -1690,7 +1691,7 @@ void net_udp_init()
 	memset(&UDP_MData, 0, sizeof(UDP_mdata_info));
 	net_udp_noloss_init_mdata_queue();
 	UDP_Seq.type = UPID_REQUEST;
-	memcpy(UDP_Seq.player.callsign, Players[Player_num].callsign, CALLSIGN_LEN+1);
+	memcpy(UDP_Seq.player.callsign, watch_observer_name() ? watch_observer_name() : Players[Player_num].callsign, CALLSIGN_LEN+1);
 
 	UDP_Seq.player.rank=GetMyNetRanking();	
 	UDP_Seq.player.color = PlayerCfg.ShipColor; 
@@ -3360,7 +3361,7 @@ void net_udp_process_dump(ubyte *data, int len, struct _sockaddr sender_addr)
 	int quiet = GameArg.MplWatch;
 
 	if (quiet)
-		watch_turned_away();
+		watch_turned_away(data[5]);
 
 	switch (data[5])
 	{
@@ -3422,6 +3423,12 @@ void net_udp_process_packet(ubyte *data, struct _sockaddr sender_addr, int lengt
 	UDP_sequence_packet their;
 	memset(&their, 0, sizeof(UDP_sequence_packet));
 
+	// An observer never times the host out (net_udp_timeout_check): watch mode does, by this (watch.c, host_gone_frame).
+	// Whatever it gets comes by way of the host (and passed the checks above); the host's address as the observer
+	// keeps it needn't be the one its packets come from.
+	if (is_observer() && !multi_i_am_master())
+		Obs_host_heard = timer_query();
+
 	if(! pass_security_check(data, sender_addr, length, ! is_proxy)) {
 		con_printf(CON_URGENT, "Dropped pid %s: failed security checks.\n", msg_name(data[0])); 
 		return;
@@ -3452,6 +3459,16 @@ void net_udp_process_packet(ubyte *data, struct _sockaddr sender_addr, int lengt
 
             case UPID_OBSDATA:
                 forward_to_observers_nodelay(data, length, 0); 
+                // An observer's chat: the host only passes it on, so a bot host reads it here (bot_chat: "BOT: time out")
+                if (GameArg.MplBot && length > 8 && data[6] == MULTI_OBS_MESSAGE)
+                {
+                    char text[MAX_MESSAGE_LEN + CALLSIGN_LEN + 4];
+                    int n = length - 8 < (int)sizeof(text) - 1 ? length - 8 : (int)sizeof(text) - 1;
+
+                    memcpy(text, data + 8, n);
+                    text[n] = 0;
+                    bot_chat(-1, text, 1);
+                }
                 break; 
 
             case UPID_OBSQUIT:
@@ -3580,6 +3597,8 @@ void net_udp_process_packet(ubyte *data, struct _sockaddr sender_addr, int lengt
 
 #ifdef USE_TRACKER
 		case UPID_TRACKER_VERIFY:
+			if (!iTrackerVerified && GameArg.MplAutohost)
+				printf("tracker: game listed (%s)\n", GameArg.MplTrackerAddr), fflush(stdout);
 			iTrackerVerified = 1;
 			break;
 
@@ -4208,7 +4227,7 @@ int net_udp_game_param_handler( newmenu *menu, d_event *event, param_opt *opt )
 	{
 		auto_started = 1;
 #ifdef USE_TRACKER
-		Netgame.Tracker = 0;
+		Netgame.Tracker = GameArg.MplAutohostTrack ? 1 : 0; // on the tracker only when asked to be
 #endif
 		watch_press_enter();
 	}
@@ -4564,6 +4583,25 @@ int net_udp_setup_game()
 
 	if (Netgame.gamemode == NETGAME_COOPERATIVE) // did we restore Coop as default? then fix max players right now!
 		Netgame.max_numplayers = 4;
+	// A bot's game for others (-autohost with -autohost_name, -autohost_players, -autohost_track): its name, its size,
+	// and open to anyone (nobody's there to let a pilot in to a restricted or closed game)
+	if (GameArg.MplAutohost)
+	{
+		if (GameArg.MplAutohostName && *GameArg.MplAutohostName)
+		{
+			strncpy(Netgame.game_name, GameArg.MplAutohostName, NETGAME_NAME_LEN);
+			Netgame.game_name[NETGAME_NAME_LEN] = 0;
+		}
+		if (GameArg.MplAutohostPlayers >= 2 && GameArg.MplAutohostPlayers <= MAX_PLAYERS)
+			Netgame.max_numplayers = GameArg.MplAutohostPlayers;
+		if (GameArg.MplAutohostObservers > 0)
+			Netgame.max_numobservers = GameArg.MplAutohostObservers;
+		if (GameArg.MplAutohostTrack)
+		{
+			Netgame.RefusePlayers = 0;
+			Netgame.game_flags &= ~NETGAME_FLAG_CLOSED;
+		}
+	}
 
 	strcpy(Netgame.mission_name, Current_mission_filename);
 	strcpy(Netgame.mission_title, Current_mission_longname);
@@ -5313,7 +5351,7 @@ net_udp_wait_for_sync(void)
 
 		memset(&me, 0, sizeof(UDP_sequence_packet));
 		me.type = UPID_QUIT_JOINING;
-		memcpy( me.player.callsign, Players[Player_num].callsign, CALLSIGN_LEN+1 );
+		memcpy( me.player.callsign, watch_observer_name() ? watch_observer_name() : Players[Player_num].callsign, CALLSIGN_LEN+1 );
 		me.player.color = PlayerCfg.ShipColor;
 		me.player.missilecolor = PlayerCfg.MissileColor;
 		net_udp_send_sequence_packet( me, Netgame.players[0].protocol.udp.addr );
@@ -5736,6 +5774,8 @@ void net_udp_do_frame(int force, int listen)
 			iLastQuery = 0;
 			iAttempts = 0;
 			
+			if (GameArg.MplAutohost)
+				printf("tracker: no answer from %s (game port %s not reachable from outside?)\n", GameArg.MplTrackerAddr, UDP_MyPort), fflush(stdout);
 			// Warn (not a test game's bots: it would stop them)
 			if (!GameArg.MplAutohost && !GameArg.MplAutopilot)
 			nm_messagebox( TXT_WARNING, 1, TXT_OK, "No response from tracker!\nPossible causes:\nTracker is down\nYour port is likely not open!\n\nTracker: %s\nGame port: %s", GameArg.MplTrackerAddr, UDP_MyPort );
@@ -7349,6 +7389,7 @@ void net_udp_ping_frame(fix64 time)
 }
 
 fix64 Obs_ping_time = 0; // when an observer last got the host's ping list
+fix64 Obs_host_heard = 0; // when an observer last got anything from the host (net_udp_process_packet)
 
 // Whether this observer has the pilots' pings: the host sends them every second, older hosts not at all
 int observer_has_pings(void)

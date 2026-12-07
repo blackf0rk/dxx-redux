@@ -28,6 +28,8 @@ COPYRIGHT 1993-1999 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "args.h"
 #include "key.h"
 #include "newdemo.h"
+#include "watch.h"
+#include "bot.h"
 #include "game.h"
 #include "dxxerror.h"
 #include "wall.h"
@@ -185,7 +187,7 @@ void digi_play_sample_3d( int soundno, int angle, int volume, int no_dups )
 
 	no_dups = 1;
 
-	if ( Newdemo_state == ND_STATE_RECORDING )		{
+	if ( Newdemo_state == ND_STATE_RECORDING && !Newdemo_record_all )		{ // recordings made watching keep where sounds are (watch_record_sound)
 		if ( no_dups )
 			newdemo_record_sound_3d_once( soundno, angle, volume );
 		else
@@ -337,6 +339,8 @@ int digi_link_sound_to_object3( int org_soundnum, short objnum, int forever, fix
 //	if ( max_volume > F1_0 ) max_volume = F1_0;
 
 	if (soundnum < 0 ) return -1;
+	if ( !forever && GameArg.MplBot )		// the bot hears it (with sound off too)
+		bot_hear( org_soundnum, objnum, -1, NULL, max_volume, max_distance );
 	if (GameSounds[soundnum].data==NULL) {
 		Int3();
 		return -1;
@@ -346,6 +350,8 @@ int digi_link_sound_to_object3( int org_soundnum, short objnum, int forever, fix
 
 	if ( !forever ) { 		// && GameSounds[soundnum - SOUND_OFFSET].length < SOUND_3D_THRESHHOLD)	{
 		// Hack to keep sounds from building up...
+		if ( Newdemo_state == ND_STATE_RECORDING && Newdemo_record_all )
+			watch_record_sound( org_soundnum, Objects[objnum].signature, Objects[objnum].segnum, &Objects[objnum].pos, max_volume, max_distance );
 		digi_get_sound_loc( &Viewer->orient, &Viewer->pos, Viewer->segnum, &Objects[objnum].pos, Objects[objnum].segnum, max_volume,&volume, &pan, max_distance );
 		digi_play_sample_3d( org_soundnum, pan, volume, 0 );
 		return -1;
@@ -424,6 +430,8 @@ int digi_link_sound_to_pos2( int org_soundnum, short segnum, short sidenum, vms_
 //	if ( max_volume > F1_0 ) max_volume = F1_0;
 
 	if (soundnum < 0 ) return -1;
+	if ( !forever && GameArg.MplBot )		// the bot hears it (with sound off too)
+		bot_hear( org_soundnum, -1, segnum, pos, max_volume, max_distance );
 	if (GameSounds[soundnum].data==NULL) {
 		Int3();
 		return -1;
@@ -434,6 +442,8 @@ int digi_link_sound_to_pos2( int org_soundnum, short segnum, short sidenum, vms_
 
 	if ( !forever ) { 	//&& GameSounds[soundnum - SOUND_OFFSET].length < SOUND_3D_THRESHHOLD)	{
 		// Hack to keep sounds from building up...
+		if ( Newdemo_state == ND_STATE_RECORDING && Newdemo_record_all )
+			watch_record_sound( org_soundnum, -1, segnum, pos, max_volume, max_distance );
 		digi_get_sound_loc( &Viewer->orient, &Viewer->pos, Viewer->segnum, pos, segnum, max_volume, &volume, &pan, max_distance );
 		digi_play_sample_3d( org_soundnum, pan, volume, 0 );
 		return -1;

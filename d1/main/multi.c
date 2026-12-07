@@ -64,6 +64,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "net_udp.h"
 #endif
 #include "args.h"
+#include "bot.h"
 
 //
 // Local macros and prototypes
@@ -603,6 +604,9 @@ int GetMyNetRanking()
 {
 	int rank, eff;
 
+	// A pilot that flies itself (-bot, -autopilot) says so by the one rank no real pilot's game sends (bot.h)
+	if (GameArg.MplAutopilot)
+		return 0;
 	if (PlayerCfg.NetlifeKills+PlayerCfg.NetlifeKilled==0)
 		return (1);
 
@@ -2128,6 +2132,8 @@ void multi_do_message(const ubyte *cbuf)
 	const char *buf = (const char*)cbuf;
 
 	watch_chat((int)(unsigned char)buf[1], buf + 2);
+	if (GameArg.MplBot)
+		bot_chat((int)(unsigned char)buf[1], buf + 2, 0);
 	if (is_observer() && !PlayerCfg.ObsPlayerChat[get_observer_game_mode()]) {
 		multi_sending_message[(int)buf[1]] = 0;
         return;
@@ -2193,6 +2199,8 @@ void multi_do_message(const ubyte *cbuf)
 void multi_do_obs_message(const ubyte *cbuf)
 {
 	watch_obs_chat((const char *)cbuf + 2);
+	if (GameArg.MplBot)
+		bot_chat(-1, (const char *)cbuf + 2, 1);
     if (!PlayerCfg.ObsChat) {
         return;
     }
@@ -3490,7 +3498,11 @@ void multi_send_obs_message(void)
     multibuf[loc] = MULTI_OBS_MESSAGE; loc += 1;
     multibuf[loc] = OBSERVER_PLAYER_ID; loc += 1;
 
-    strncpy((char*)multibuf+loc, Players[Player_num].callsign, strlen(Players[Player_num].callsign)); loc += strlen(Players[Player_num].callsign);
+    {
+        // Watching, its name isn't in a pilot's slot (watch_observer_name)
+        const char *me = watch_observer_name() ? watch_observer_name() : Players[Player_num].callsign;
+        strncpy((char*)multibuf+loc, me, strlen(me)); loc += strlen(me);
+    }
     multibuf[loc] = ':'; loc += 1;
     multibuf[loc] = ' '; loc += 1;
     strncpy((char*)multibuf+loc, Network_message, MAX_MESSAGE_LEN); loc += MAX_MESSAGE_LEN;
@@ -4360,7 +4372,8 @@ void change_playernum_to( int new_Player_num )
 {
 // 	if (Player_num > -1)
 // 		memcpy( Players[new_Player_num].callsign, Players[Player_num].callsign, CALLSIGN_LEN+1 );
-	if (Player_num > -1)
+	// Watching: the observer's name goes in no pilot's slot (it would show, and be recorded, as that pilot's)
+	if (Player_num > -1 && !watch_observer_name())
 	{
 		char *buf;
 		MALLOC(buf,char,CALLSIGN_LEN+1);

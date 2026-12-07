@@ -1,8 +1,8 @@
 /*
- * DMDB, the Descent Mission Database (https://enspiar.com/dmdb): fetching a netgame's mission
+ * DMDB, the Descent Mission Database (https://descentmissiondb.com): fetching a netgame's mission
  * when the joining player doesn't have it. See dmdb.h.
  *
- * The API (https://enspiar.com/dmdb/api) finds files by name and SHA-256. A host sends the
+ * The API (https://descentmissiondb.com/api) finds files by name and SHA-256. A host sends the
  * SHA-256 of its mission's HOG with the game info, so the joining player gets that exact mission;
  * from an older host only the mission's name is known, and the player picks among the missions
  * with that name. Lookups need no API key.
@@ -44,7 +44,7 @@
 #endif
 
 #define DMDB_GAME        "d1"
-#define DMDB_API         "https://enspiar.com/dmdb/api/v1"
+#define DMDB_API         "https://descentmissiondb.com/api/v1"
 #define DMDB_DIR         "missions/dmdb"
 #define DMDB_UNPACK      "dmdb_unpack"
 #define DMDB_USER_AGENT  DESCENT_VERSION " (DMDB mission download)"

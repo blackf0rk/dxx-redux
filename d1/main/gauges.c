@@ -4030,7 +4030,8 @@ void show_HUD_names()
 							y2 = f2i(y - dy) + FSPACY(1);
 						}
 
-						// Shield display
+						// Shield display (clipped: a pilot near the picture's edge has their 199-pixel bar off it, which the unclipped
+						// drawing wrote past the screen into memory, crashing the software renderer with a small picture)
 						double shield_count = f2db(Players[pnum].shields);
 						double delta = f2db(Players[pnum].shields_delta);
 						fix pulse = GameTime64 & 0x1ffff;
@@ -4045,32 +4046,32 @@ void show_HUD_names()
 						// Fill bar with color
 						if (shield_count > 0) {
 							gr_setcolor(BM_XRGB(selected_player_rgb[color_num].r,selected_player_rgb[color_num].g,selected_player_rgb[color_num].b));
-							gr_urect(x2, y2, x2 + 198, y2 + 8);
+							gr_rect(x2, y2, x2 + 198, y2 + 8);
 						}
 
 						// Replace empty with dark grey, or pulsing red if under 30 shields.
 						if (shield_count < 100.0) {
 							int grey_color = (shield_count > 0 && shield_count < 30 ? BM_XRGB(6 + (int)(10 * pulse_strength), 6, 6) : BM_XRGB(6, 6, 6));
 							gr_setcolor(grey_color);
-							gr_urect(x2 + (int)(shield_count * 198 / 100.0), y2, x2 + 198, y2 + 8);
+							gr_rect(x2 + (int)(shield_count * 198 / 100.0), y2, x2 + 198, y2 + 8);
 						}
 
 						if (Players[pnum].shields_delta != 0 && (Players[Player_num].hours_total - Players[pnum].shields_time_hours == 1 && i2f(3600) + Players[Player_num].time_total - Players[pnum].shields_time < i2f(2) || Players[Player_num].time_total - Players[pnum].shields_time < i2f(2))) {
 							if (shield_count > 0 && shield_count < 100 && delta < 0) {
 								// Replace recent damage with red, unless at 0.
 								gr_setcolor(BM_XRGB(31, 6, 6));
-								gr_urect(x2 + (int)(shield_count * 198 / 100.0), y2, min(x2 + (int)((shield_count - delta) * 198 / 100.0), x2 + 198), y2 + 8);
+								gr_rect(x2 + (int)(shield_count * 198 / 100.0), y2, min(x2 + (int)((shield_count - delta) * 198 / 100.0), x2 + 198), y2 + 8);
 							} else if (shield_count < 100 - delta && delta > 0) {
 								// Replace recent healing with green.
 								gr_setcolor(BM_XRGB(6, 6, 31));
-								gr_urect(x2 + (int)((shield_count - delta) * 198 / 100.0), y2, min(x2 + (int)(shield_count * 198 / 100.0), x2 + 198), y2 + 8);
+								gr_rect(x2 + (int)((shield_count - delta) * 198 / 100.0), y2, min(x2 + (int)(shield_count * 198 / 100.0), x2 + 198), y2 + 8);
 							}
 						}
 
 						// Divide bar into segments
 						for (int seg = 1; seg < 10; seg++) {
 							gr_setcolor(BM_XRGB(0, 0, 0));
-							gr_uline(i2f(x2 - 1 + 20 * seg), i2f(y2), i2f(x2 - 1 + 20 * seg), i2f(y2 + 9));
+							gr_line(i2f(x2 - 1 + 20 * seg), i2f(y2), i2f(x2 - 1 + 20 * seg), i2f(y2 + 9));
 						}
 
 #ifdef OGL

@@ -95,7 +95,7 @@ if(EDITOR)
 endif()
 
 if(UDP)
-    target_sources(d1x-redux PRIVATE net_udp.c watch.c)
+    target_sources(d1x-redux PRIVATE net_udp.c watch.c bot.c)
     if(DMDB)
         target_sources(d1x-redux PRIVATE dmdb.c)
         if(WIN32)

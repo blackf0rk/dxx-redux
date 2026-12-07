@@ -72,6 +72,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #include "args.h"
 #include "palette.h"
 #include "multi.h"
+#include "watch.h"
 #include "text.h"
 #include "cntrlcen.h"
 #include "aistruct.h"
@@ -131,6 +132,7 @@ COPYRIGHT 1993-1998 PARALLAX SOFTWARE CORPORATION.  ALL RIGHTS RESERVED.
 #define ND_EVENT_LASER_LEVEL			42	// with old/new level
 #define ND_EVENT_LINK_SOUND_TO_OBJ		43	// record digi_link_sound_to_object3
 #define ND_EVENT_KILL_SOUND_TO_OBJ		44	// record digi_kill_sound_linked_to_object
+#define ND_EVENT_WATCH				45	// Descent Connect (watch.c): a byte saying what, a short length, that many bytes
 
 #define NORMAL_PLAYBACK 			0
 #define SKIP_PLAYBACK				1
@@ -170,6 +172,7 @@ static sbyte nd_playback_v_at_eof;
 static sbyte nd_playback_v_cntrlcen_destroyed = 0;
 static sbyte nd_playback_v_bad_read;
 static int nd_playback_v_framecount;
+static int nd_marks_n;                // where the reading was, for peeking (newdemo_replay_peek)
 static fix nd_playback_total, nd_recorded_total, nd_recorded_time;
 static sbyte nd_playback_v_style;
 static ubyte nd_playback_v_dead = 0, nd_playback_v_rear = 0;
@@ -931,8 +934,16 @@ void newdemo_record_start_frame(fix frame_time )
 
 }
 
+// Recording a game watched for Descent Connect (-watch_record): each frame has every object, not just those drawn,
+// so the replay can look from anywhere (watch.c)
+int Newdemo_record_all = 0;
+// A frame's length is kept in a short (for rewinding): leave room under it for the frame's other events
+#define ND_ALL_OBJECTS_ROOM 28000
+
 void newdemo_record_render_object(object * obj)
 {
+	if (Newdemo_record_all)
+		return; // newdemo_record_all_objects writes them all
 	if (!nd_record_v_recordframe)
 		return;
 	stop_time();
@@ -941,8 +952,47 @@ void newdemo_record_render_object(object * obj)
 	start_time();
 }
 
+void newdemo_record_all_objects(void)
+{
+	int i;
+
+	if (!nd_record_v_recordframe)
+		return;
+	stop_time();
+	for (i = 0; i <= Highest_object_index; i++)
+	{
+		object *obj = &Objects[i];
+
+		// Not the watcher's own camera, nor what isn't there to draw
+		if (obj->type == OBJ_NONE || obj->render_type == RT_NONE || obj == Viewer || obj == ConsoleObject ||
+		    (obj->flags & OF_SHOULD_BE_DEAD))
+			continue;
+		if (nd_record_v_framebytes_written > ND_ALL_OBJECTS_ROOM)
+			break;
+		nd_write_byte(ND_EVENT_RENDER_OBJECT);
+		nd_write_object(obj);
+	}
+	start_time();
+	watch_record_frame();
+}
+
+void newdemo_record_watch(int what, const void *data, int len)
+{
+	if (Newdemo_state != ND_STATE_RECORDING || len < 0 || len > ND_WATCH_MAX)
+		return;
+	stop_time();
+	nd_write_byte(ND_EVENT_WATCH);
+	nd_write_byte((sbyte)what);
+	nd_write_short((short)len);
+	if (len)
+		newdemo_write(data, 1, len);
+	start_time();
+}
+
 void newdemo_record_viewer_object(object * obj)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if (!nd_record_v_recordframe)
 		return;
 	stop_time();
@@ -1058,6 +1108,8 @@ void newdemo_record_control_center_destroyed()
 
 void newdemo_record_hud_message(const char * message )
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	stop_time();
 	nd_write_byte( ND_EVENT_HUD_MESSAGE );
 	nd_write_string(message);
@@ -1066,6 +1118,8 @@ void newdemo_record_hud_message(const char * message )
 
 void newdemo_record_palette_effect(short r, short g, short b )
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if (!nd_record_v_recordframe)
 		return;
 	stop_time();
@@ -1078,6 +1132,8 @@ void newdemo_record_palette_effect(short r, short g, short b )
 
 void newdemo_record_player_energy(int energy)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if (nd_record_v_player_energy == energy)
 		return;
 	stop_time();
@@ -1090,6 +1146,8 @@ void newdemo_record_player_energy(int energy)
 
 void newdemo_record_player_shields(int shield)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if (nd_record_v_player_shields == shield)
 		return;
 	stop_time();
@@ -1102,6 +1160,8 @@ void newdemo_record_player_shields(int shield)
 
 void newdemo_record_player_flags(uint flags)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if (nd_record_v_player_flags == flags)
 		return;
 	stop_time();
@@ -1113,6 +1173,8 @@ void newdemo_record_player_flags(uint flags)
 
 void newdemo_record_player_weapon(int weapon_type, int weapon_num)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if (nd_record_v_weapon_type == weapon_type && nd_record_v_weapon_num == weapon_num)
 		return;
 	stop_time();
@@ -1140,6 +1202,8 @@ void newdemo_record_effect_blowup(short segment, int side, vms_vector *pnt)
 
 void newdemo_record_homing_distance(fix distance)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if ((nd_record_v_homing_distance>>16) == (distance>>16))
 		return;
 	stop_time();
@@ -1151,6 +1215,8 @@ void newdemo_record_homing_distance(fix distance)
 
 void newdemo_record_letterbox(void)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	stop_time();
 	nd_write_byte(ND_EVENT_LETTERBOX);
 	start_time();
@@ -1158,6 +1224,8 @@ void newdemo_record_letterbox(void)
 
 void newdemo_record_rearview(void)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	stop_time();
 	nd_write_byte(ND_EVENT_REARVIEW);
 	start_time();
@@ -1165,6 +1233,8 @@ void newdemo_record_rearview(void)
 
 void newdemo_record_restore_cockpit(void)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	stop_time();
 	nd_write_byte(ND_EVENT_RESTORE_COCKPIT);
 	start_time();
@@ -1172,6 +1242,8 @@ void newdemo_record_restore_cockpit(void)
 
 void newdemo_record_restore_rearview(void)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	stop_time();
 	nd_write_byte(ND_EVENT_RESTORE_REARVIEW);
 	start_time();
@@ -1267,6 +1339,8 @@ void newdemo_record_multi_disconnect(int pnum)
 
 void newdemo_record_player_score(int score)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	stop_time();
 	nd_write_byte(ND_EVENT_PLAYER_SCORE);
 	nd_write_int(score);
@@ -1284,6 +1358,8 @@ void newdemo_record_multi_score(int pnum, int score)
 
 void newdemo_record_primary_ammo(int new_ammo)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if (nd_record_v_primary_ammo == new_ammo)
 		return;
 	stop_time();
@@ -1299,6 +1375,8 @@ void newdemo_record_primary_ammo(int new_ammo)
 
 void newdemo_record_secondary_ammo(int new_ammo)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	if (nd_record_v_secondary_ammo == new_ammo)
 		return;
 	stop_time();
@@ -1323,6 +1401,8 @@ void newdemo_record_door_opening(int segnum, int side)
 
 void newdemo_record_laser_level(sbyte old_level, sbyte new_level)
 {
+	if (Newdemo_record_all)
+		return; // the watcher's own view: not in a recording made watching (watch.c)
 	stop_time();
 	nd_write_byte(ND_EVENT_LASER_LEVEL);
 	nd_write_byte(old_level);
@@ -1677,13 +1757,23 @@ int newdemo_read_frame_information(int rewrite)
 				nd_write_int(nd_recorded_time);
 				break;
 			}
-			if (Newdemo_vcr_state == ND_STATE_PLAYBACK)
+			// (and going somewhere in a replay for Descent Connect: newdemo_replay_seek)
+			if (Newdemo_vcr_state == ND_STATE_PLAYBACK || (watch_replaying() && Newdemo_vcr_state == ND_STATE_FASTFORWARD))
 				nd_recorded_total += nd_recorded_time;
 			nd_playback_v_framecount--;
 			break;
 		}
 
 		case ND_EVENT_VIEWER_OBJECT:        // Followed by an object structure
+			if (watch_replaying() && !rewrite)
+			{
+				// The camera is the app's (watch_replay_link_camera): a recorded one is skipped
+				static object recorded;
+
+				nd_read_object(&recorded);
+				if (nd_playback_v_bad_read) { done = -1; break; }
+				break;
+			}
 			nd_read_object(Viewer);
 			if (nd_playback_v_bad_read) { done = -1; break; }
 			if (rewrite)
@@ -1824,6 +1914,29 @@ int newdemo_read_frame_information(int rewrite)
 				}
 			}
 			break;
+
+		case ND_EVENT_WATCH: {
+			static ubyte data[ND_WATCH_MAX];
+			sbyte what;
+			short len;
+
+			nd_read_byte(&what);
+			nd_read_short(&len);
+			if (nd_playback_v_bad_read || len < 0 || len > ND_WATCH_MAX) { done = -1; break; }
+			if (len)
+				newdemo_read(data, 1, len);
+			if (nd_playback_v_bad_read) { done = -1; break; }
+			if (rewrite)
+			{
+				nd_write_byte(what);
+				nd_write_short(len);
+				if (len)
+					newdemo_write(data, 1, len);
+				break;
+			}
+			watch_replay_event(what, data, len);
+			break;
+		}
 
 		case ND_EVENT_KILL_SOUND_TO_OBJ:
 			{
@@ -2629,8 +2742,12 @@ int newdemo_read_frame_information(int rewrite)
 		}
 	}
 
+	// Replaying for Descent Connect: no camera was recorded, so the app's goes back in the mine, and the cockpit is
+	// the app's view's too (watch.c)
+	if (watch_replaying() && !rewrite)
+		watch_replay_link_camera();
 	// Now set up cockpit and views according to what we read out. Note that the demo itself cannot determinate the right views since it does not use a good portion of the real game code.
-	if (nd_playback_v_dead)
+	else if (nd_playback_v_dead)
 	{
 		Rear_view = 0;
 		if (PlayerCfg.CurrentCockpitMode != CM_LETTERBOX)
@@ -3018,6 +3135,8 @@ void newdemo_playback_one_frame()
 			Newdemo_vcr_state = ND_STATE_PAUSED;
 	}
 	else {
+		// The recording's time this frame: faster or slower, replaying for Descent Connect (watch.c)
+		fix ft = watch_replay_scale(FrameTime);
 
 		//  First, uptate the total playback time to date.  Then we check to see
 		//  if we need to change the playback style to interpolate frames or
@@ -3027,7 +3146,7 @@ void newdemo_playback_one_frame()
 		if (nd_playback_v_framecount <= 0)
 			nd_playback_total = nd_recorded_total;      // baseline total playback time
 		else
-			nd_playback_total += FrameTime;
+			nd_playback_total += ft;
 
 		if (nd_playback_v_style == NORMAL_PLAYBACK)
 		{
@@ -3037,7 +3156,7 @@ void newdemo_playback_one_frame()
 			if (nd_recorded_total > 0 && nd_recorded_time > 0)
 			{
 				nd_playback_v_style = INTERPOLATE_PLAYBACK;
-				nd_playback_total = nd_recorded_total + FrameTime; // baseline playback time
+				nd_playback_total = nd_recorded_total + ft; // baseline playback time
 				base_interpol_time = nd_recorded_total;
 				d_recorded = nd_recorded_time; // baseline delta recorded
 			}
@@ -3047,10 +3166,10 @@ void newdemo_playback_one_frame()
 		if ((nd_playback_v_style == INTERPOLATE_PLAYBACK) && Newdemo_do_interpolate) {
 			fix d_play = 0;
 
-			if (nd_recorded_total - nd_playback_total < FrameTime) {
+			if (nd_recorded_total - nd_playback_total < ft) {
 				d_recorded = nd_recorded_total - nd_playback_total;
 
-				while (nd_recorded_total - nd_playback_total < FrameTime) {
+				while (nd_recorded_total - nd_playback_total < ft) {
 					object *cur_objs;
 					int i, j, num_objs, level;
 
@@ -3092,7 +3211,7 @@ void newdemo_playback_one_frame()
 					}
 					d_free(cur_objs);
 					d_recorded += nd_recorded_time;
-					base_interpol_time = nd_playback_total - FrameTime;
+					base_interpol_time = nd_playback_total - ft;
 				}
 			}
 
@@ -3123,6 +3242,10 @@ void newdemo_start_recording(int is_autorecord)
 	nd_record_v_no_space=0;
 	Newdemo_state = ND_STATE_RECORDING;
 	Newdemo_is_autorecord = is_autorecord;
+	// Watching for Descent Connect: every object, every frame (newdemo_record_all_objects)
+	Newdemo_record_all = GameArg.MplWatchRecord && is_observer() && (Game_mode & GM_MULTI);
+	if (Newdemo_record_all)
+		watch_record_start();
 
 	PHYSFS_mkdir(DEMO_DIR); //always try making directory - could only exist in read-only path
 
@@ -3352,10 +3475,15 @@ void newdemo_stop_recording(int is_manual)
 	Newdemo_is_autorecord = 0;
 	gr_palette_load( gr_palette );
 
-	newdemo_get_default_filename(demo_name, SDL_arraysize(demo_name));
+	int was_record_all = Newdemo_record_all;
+	Newdemo_record_all = 0;
+	if (was_record_all)
+		watch_record_name(demo_name, SDL_arraysize(demo_name)); // the app's recording: its own name, no asking
+	else
+		newdemo_get_default_filename(demo_name, SDL_arraysize(demo_name));
 	// If we're suppressing auto-record UI, don't ask for the name, just use the default.
 	// If the player presses F5 while auto-recording, we do prompt for a name though.
-	if (is_manual || !was_autorecord || !PlayerCfg.AutoDemoHideUi)
+	if (!was_record_all && (is_manual || !was_autorecord || !PlayerCfg.AutoDemoHideUi))
 		if (!newdemo_prompt_filename(demo_name, SDL_arraysize(demo_name)))
 			return;
 
@@ -3365,6 +3493,8 @@ void newdemo_stop_recording(int is_manual)
 
 	PHYSFS_delete(filename);
 	PHYSFSX_rename(DEMO_FILENAME, filename);
+	if (was_record_all)
+		watch_record_done(filename);
 }
 
 //returns the number of demo files on the disk
@@ -3459,6 +3589,7 @@ void newdemo_start_playback(char * filename)
 	nd_playback_v_bad_read = 0;
 	nd_playback_v_at_eof = 0;
 	nd_playback_v_framecount = 0;
+	nd_marks_n = 0;
 	nd_playback_v_style = NORMAL_PLAYBACK;
 	nd_playback_v_dead = nd_playback_v_rear = 0;
 	HUD_clear_messages();
@@ -3470,8 +3601,135 @@ void newdemo_start_playback(char * filename)
 		Game_wind = game_setup();							// create game environment
 }
 
+// Replaying for Descent Connect (watch.c): where the recording is, and going anywhere in it
+// Where the reading was, about every quarter second of the recording, as it's read going on (newdemo_replay_seek; a
+// replay reads it all once at the start, for its length): newdemo_replay_peek goes straight back to one. Between frames
+// the reading is just past a frame's start (ND_EVENT_START_FRAME), its time already counted.
+#define ND_MARK_STEP (F1_0 / 4)
+#define ND_MARKS_MAX 40000         // nearly three hours
+static struct
+{
+	PHYSFS_sint64 at;
+	fix total, time;
+	int framecount, level;
+} nd_marks[ND_MARKS_MAX];
+static int nd_marks_n;
+
+static void nd_mark(void)
+{
+	if (nd_marks_n >= ND_MARKS_MAX || nd_playback_v_at_eof)
+		return;
+	if (nd_marks_n && nd_recorded_total < nd_marks[nd_marks_n - 1].total + ND_MARK_STEP)
+		return;
+	nd_marks[nd_marks_n].at = PHYSFS_tell(infile);
+	nd_marks[nd_marks_n].total = nd_recorded_total;
+	nd_marks[nd_marks_n].time = nd_recorded_time;
+	nd_marks[nd_marks_n].framecount = nd_playback_v_framecount;
+	nd_marks[nd_marks_n].level = Current_level_num;
+	nd_marks_n++;
+}
+
+fix newdemo_replay_time(void)
+{
+	return nd_recorded_total;
+}
+
+int newdemo_replay_at_end(void)
+{
+	return nd_playback_v_at_eof;
+}
+
+// Holds on the last frame, paused, once the recording has run out
+static void newdemo_replay_hold_end(void)
+{
+	if (nd_playback_v_at_eof)
+	{
+		PHYSFS_seek(infile, PHYSFS_tell(infile) + (shareware ? -2 : +11));
+		newdemo_back_frames(1);
+		nd_playback_v_at_eof = 1;
+	}
+	Newdemo_vcr_state = ND_STATE_PAUSED;
+}
+
+// Reads the recording up to that time (from its start, when it's behind), without sounds; keeps it paused or playing
+void newdemo_replay_seek(fix to, int from_start)
+{
+	int was = Newdemo_vcr_state == ND_STATE_PAUSED ? ND_STATE_PAUSED : ND_STATE_PLAYBACK;
+
+	if (Newdemo_state != ND_STATE_PLAYBACK)
+		return;
+	if (from_start || to < nd_recorded_total || nd_playback_v_at_eof)
+	{
+		newdemo_goto_beginning();
+		if (Newdemo_state != ND_STATE_PLAYBACK)
+			return;
+	}
+	Newdemo_vcr_state = ND_STATE_FASTFORWARD; // no sounds on the way
+	while (nd_recorded_total < to)
+	{
+		nd_mark();
+		if (newdemo_read_frame_information(0) == -1)
+			break;
+	}
+	nd_playback_total = nd_recorded_total;
+	nd_playback_v_style = NORMAL_PLAYBACK;
+	if (nd_playback_v_at_eof)
+		newdemo_replay_hold_end();
+	else
+		Newdemo_vcr_state = was;
+}
+
+// Straight to about `to`, from the nearest mark before it (nd_mark), not reading all that led there as a seek does: each
+// frame of these recordings has every object, so the picture's right, but not what builds up (doors, walls, the
+// pilots' events). For scrubbing, which seeks properly once it lets go. 0 if it can't (no mark there yet, or the mark's
+// on another level), for a seek instead.
+int newdemo_replay_peek(fix to)
+{
+	int lo = 0, hi = nd_marks_n - 1, i = -1, was;
+
+	if (Newdemo_state != ND_STATE_PLAYBACK)
+		return 1;
+	while (lo <= hi)
+	{
+		int mid = (lo + hi) / 2;
+
+		if (nd_marks[mid].total <= to)
+		{
+			i = mid;
+			lo = mid + 1;
+		}
+		else
+			hi = mid - 1;
+	}
+	if (i < 0 || nd_marks[i].level != Current_level_num)
+		return 0;
+	was = Newdemo_vcr_state == ND_STATE_PAUSED ? ND_STATE_PAUSED : ND_STATE_PLAYBACK;
+	PHYSFS_seek(infile, nd_marks[i].at);
+	nd_recorded_total = nd_marks[i].total;
+	nd_recorded_time = nd_marks[i].time;
+	nd_playback_v_framecount = nd_marks[i].framecount;
+	nd_playback_v_at_eof = 0;
+	Newdemo_vcr_state = ND_STATE_FASTFORWARD; // no sounds on the way
+	do
+		if (newdemo_read_frame_information(0) == -1)
+			break;
+	while (nd_recorded_total < to);
+	nd_playback_total = nd_recorded_total;
+	nd_playback_v_style = NORMAL_PLAYBACK;
+	if (nd_playback_v_at_eof)
+		newdemo_replay_hold_end();
+	else
+		Newdemo_vcr_state = was;
+	return 1;
+}
+
 void newdemo_stop_playback()
 {
+	if (watch_replaying() && !watch_replay_closing() && Newdemo_state == ND_STATE_PLAYBACK)
+	{
+		newdemo_replay_hold_end();
+		return;
+	}
 	PHYSFS_close(infile);
 	Newdemo_state = ND_STATE_NORMAL;
 #ifdef NETWORK

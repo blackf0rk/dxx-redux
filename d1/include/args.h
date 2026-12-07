@@ -71,10 +71,19 @@ typedef struct Arg
 	int MplNoDmdb;
 	int MplWatch;
 	const char *MplWatchHost;
+	int MplWatchOnce;
 	const char *MplJoin;
 	int MplWatchControl;
+	int MplWatchRecord;         // -watch_record: record each game watched (demos/, with every object and pilot)
+	const char *MplWatchDemo;   // -watch_demo <file>: replay that recording (in demos/) as if watching it
 	int MplAutopilot;
+	int MplBot;                 // -bot [skill 1-5]: the ship flies itself as a computer opponent (bot.c); 0 when not
+	const char *BotDump;        // -bot_dump <file>: with -watch_demo, write every frame of that recording to the file and quit
 	int MplAutohost;
+	const char *MplAutohostName; // -autohost_name <name>: the game's name in the games list (15 characters at most)
+	int MplAutohostTrack;        // -autohost_track: list the game on the tracker, open to anyone (else it's off it)
+	int MplAutohostPlayers;      // -autohost_players <n>: at most this many pilots (2: a duel); 0 for the saved setting
+	int MplAutohostObservers;    // -autohost_observers <n>: room for this many watching; 0 for the default (2)
 	int MplAutojoin;
 	const char *MplAutomission;
 	int MplWatchW, MplWatchH;

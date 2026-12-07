@@ -187,10 +187,27 @@ void ReadCmdArgs(void)
 	GameArg.MplNoDmdb		= FindArg("-nodmdb");
 	GameArg.MplWatch		= FindArg("-watch");
 	GameArg.MplWatchHost		= get_str_arg("-watch_host", NULL);
+	GameArg.MplWatchOnce		= FindArg("-watch_once");
 	GameArg.MplJoin			= get_str_arg("-join", NULL);
 	GameArg.MplWatchControl		= get_int_arg("-watch_control", 0);
+	GameArg.MplWatchRecord		= FindArg("-watch_record");
+	GameArg.MplWatchDemo		= get_str_arg("-watch_demo", NULL);
+	if (GameArg.MplWatchDemo)
+		GameArg.MplWatch = 1; // a replay is watched like a game: the same camera, control channel and size
 	GameArg.MplAutopilot		= FindArg("-autopilot");
+	GameArg.MplBot			= FindArg("-bot") ? (FindArg("-bot") + 1 < Num_args ? atoi(Args[FindArg("-bot") + 1]) : 3) : 0;
+	if (GameArg.MplBot)
+	{
+		if (GameArg.MplBot < 1 || GameArg.MplBot > 5)
+			GameArg.MplBot = 3;
+		GameArg.MplAutopilot = 1; // flies itself: everything that lets the autopilot play lets the bot
+	}
+	GameArg.BotDump			= get_str_arg("-bot_dump", NULL);
 	GameArg.MplAutohost		= FindArg("-autohost");
+	GameArg.MplAutohostName		= get_str_arg("-autohost_name", NULL);
+	GameArg.MplAutohostTrack	= FindArg("-autohost_track");
+	GameArg.MplAutohostPlayers	= get_int_arg("-autohost_players", 0);
+	GameArg.MplAutohostObservers	= get_int_arg("-autohost_observers", 0);
 	GameArg.MplAutojoin		= FindArg("-autojoin");
 	GameArg.MplAutomission		= get_str_arg("-automission", NULL);
 	if (GameArg.MplWatch)

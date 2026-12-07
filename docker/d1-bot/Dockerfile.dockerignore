@@ -1,0 +1,6 @@
+# Only what the image needs: the Descent 1 source and this folder
+*
+!d1
+!docker/d1-bot
+d1/build*
+d1/**/*.obj

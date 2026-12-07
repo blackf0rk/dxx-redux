@@ -188,5 +188,7 @@ typedef struct connection_status {
 
 extern int Observer_num;
 int observer_has_pings(void);
+// When an observer last heard anything from the host (0: not yet)
+extern fix64 Obs_host_heard;
 
 void netgame_set_defaults(void);

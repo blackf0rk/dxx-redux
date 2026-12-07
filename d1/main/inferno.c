@@ -143,6 +143,8 @@ void print_commandline_help()
 #endif
 	printf( "  -watch                        Open straight into a netgame as an observer\n");
 	printf( "  -watch_host <s>               Also try the game at <s> (address[:port]) in -watch\n");
+	printf( "  -watch_record                 In -watch, record each game watched, every pilot and shot (demos/)\n");
+	printf( "  -watch_demo <file>            Replay a -watch_record recording (in demos/) with the watch cameras\n");
 	printf( "  -join <s>                     Join the game at <s> (address[:port]) as the pilot; quit when it ends\n");
 #ifdef USE_TRACKER
 	printf( "  -tracker_hostaddr <n>         Address of Tracker server to register/query games to/from\n\t\t\t\t(default: %s)\n", TRACKER_ADDR_DEFAULT);
@@ -494,6 +496,7 @@ int main(int argc, char *argv[])
 
 		Game_mode = GM_GAME_OVER;
 #ifdef USE_UDP
+		watch_auto_pilot();
 		if (GameArg.MplWatch || GameArg.MplJoin)
 			watch_start();
 		else

@@ -1474,6 +1474,8 @@ int ReadControls(d_event *event)
 		}
 		else if (Newdemo_state == ND_STATE_PLAYBACK )
 		{
+			if (watch_replay_key(key))
+				return 1;
 			if (HandleDemoKey(key))
 				return 1;
 		}
@@ -1507,6 +1509,13 @@ int ReadControls(d_event *event)
 		}
 	}
 	#endif
+
+	// Replaying for Descent Connect: the keys fly the free camera (watch_replay_frame), and do nothing else
+	if (watch_replaying() && Newdemo_state == ND_STATE_PLAYBACK && !Player_is_dead)
+	{
+		kconfig_read_controls(event, 0);
+		return 0;
+	}
 
 	if (should_read_controls)
 	{

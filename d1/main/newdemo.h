@@ -53,6 +53,15 @@ extern void newdemo_record_start_demo();
 extern void newdemo_record_start_frame(fix frame_time );
 extern void newdemo_record_render_object(object * obj);
 extern void newdemo_record_viewer_object(object * obj);
+// Descent Connect's recordings (-watch_record, watch.c): every object each frame, and its own events
+#define ND_WATCH_MAX 8192
+extern int Newdemo_record_all;
+extern void newdemo_record_all_objects(void);
+extern void newdemo_record_watch(int what, const void *data, int len);
+extern fix newdemo_replay_time(void);
+extern int newdemo_replay_at_end(void);
+extern void newdemo_replay_seek(fix to, int from_start);
+extern int newdemo_replay_peek(fix to);
 extern void newdemo_record_sound_3d( int soundno, int angle, int volume );
 extern void newdemo_record_sound_3d_once( int soundno, int angle, int volume );
 extern void newdemo_record_sound_once( int soundno );

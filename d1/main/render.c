@@ -1372,7 +1372,10 @@ void render_frame(fix eye_offset)
 	if ( Newdemo_state == ND_STATE_RECORDING )	{
 		if (eye_offset >= 0 )	{
 			newdemo_record_start_frame(FrameTime );
-			newdemo_record_viewer_object(Viewer);
+			if (Newdemo_record_all)
+				newdemo_record_all_objects(); // watching for Descent Connect: every object, and no camera
+			else
+				newdemo_record_viewer_object(Viewer);
 		}
 	}
 

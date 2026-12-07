@@ -5,7 +5,8 @@
  * for games, keeps those running this version, and asks to join each one as an observer until a
  * host lets it in. Hosts don't say whether they take observers, so asking is the only way to know;
  * a host that turns us away is skipped for a while. When the game closes (it ended, or the viewer
- * picked another game from the Esc menu), the watch screen comes back and carries on.
+ * picked another game from the Esc menu), the watch screen comes back and carries on; with -watch_once (the app's
+ * Watch, one game) it quits instead. A host that goes quiet mid-level is taken to have gone (host_gone_frame).
  *
  * Join mode (-join <host[:port]>) uses the same screen and steps to join one game as a pilot, for an app
  * that runs the game for its player (Descent Connect): with the player's own pilot (-pilot, made if it's
@@ -52,6 +53,12 @@
 #include "3d.h"
 #include "digi.h"
 #include "songs.h"
+#include "newdemo.h"
+#include "gauges.h"
+#include "hudmsg.h"
+#include "polyobj.h"
+#include "bot.h"
+#include <time.h>
 #include <SDL.h>
 
 // From net_udp.c
@@ -83,6 +90,28 @@ int udp_tracker_reqgames();
 
 static void stats_reset(void);
 
+// Replaying a recording made watching (-watch_demo, the end of this file): the app watches it like a game
+static struct
+{
+	int on;
+	int closing;          // the app said to quit: the replay ends (newdemo_stop_playback really stops)
+	int placed_level;     // the level the camera was put in (where the recording's was): a new level puts it again
+	double speed;         // 1 is as recorded
+	int game;             // the app's charts start over when this changes: each time the replay goes back
+	fix length;           // the whole recording
+	int scanning;         // reading it all for its length: its lines aren't for the app
+	char stats[ND_WATCH_MAX + 1]; // the last stats line read going somewhere, sent once there
+	int stats_n;
+	int peeked;           // scrubbed (replay_peek): what builds up is off until a seek reads it all again
+	object cam;           // the camera as the last frame read left it, to put back if the level's set up again
+	int have_cam;
+} Replay;
+static void replay_command(const char *cmd);
+static int replay_start(void);
+void check_and_fix_matrix(vms_matrix *m); // object.c
+// The game's mode: replaying, as it was recorded (the replay itself is a demo's)
+#define WATCHED_MODE (Replay.on ? Newdemo_game_mode : Game_mode)
+
 enum { WS_IDLE, WS_SCANNING, WS_CONNECTING, WS_JOINING, WS_WATCHING, WS_WAITING, WS_FAILED };
 
 #define JOIN_FAILED_SHOW (F1_0*2)    // join mode: how long a failure is told to the app before quitting
@@ -105,7 +134,9 @@ static struct
 	struct _sockaddr direct;     // -watch_host
 	int have_next;
 	struct _sockaddr next;       // picked in the in-game menu
+	int switching;               // the app asked for another game (ctl_join): leaving this one isn't its end
 	int quit, turned_away;
+	int refused; // why the host last turned us away: its DUMP_ reason (multi.h) and 1, or 0
 	UDP_netgame_info_lite games[WATCH_MAX_GAMES];
 	int num_games, candidate;
 	int num_forming;             // games still in their lobby (or between levels)
@@ -128,6 +159,8 @@ static int same_addr(struct _sockaddr *a, struct _sockaddr *b)
 {
 	return !memcmp(&a->sin_addr, &b->sin_addr, sizeof(a->sin_addr)) && a->sin_port == b->sin_port;
 }
+
+static const char *refused_why(void);
 
 static void set_status(const char *a, const char *b, const char *c)
 {
@@ -169,6 +202,13 @@ static int skipped(struct _sockaddr *addr)
 	return 0;
 }
 
+static char Observer_name[CALLSIGN_LEN + 1]; // watching: the viewer's pilot (watch_pilot)
+
+const char *watch_observer_name(void)
+{
+	return GameArg.MplWatch && !Play && Observer_name[0] ? Observer_name : NULL;
+}
+
 // The viewer's pilot: -pilot if given, otherwise a "watcher" pilot made on first use. Joining, the player's own
 // pilot (-pilot), made with the game's defaults if they have none yet.
 static void watch_pilot(void)
@@ -176,16 +216,22 @@ static void watch_pilot(void)
 	char filename[PATH_MAX];
 
 	if (Players[Player_num].callsign[0])
+	{
+		if (!Observer_name[0])
+			snprintf(Observer_name, sizeof(Observer_name), "%s", Players[Player_num].callsign);
 		return;
-	if (Play && GameArg.SysPilot && GameArg.SysPilot[0])
+	}
+	if (GameArg.SysPilot && GameArg.SysPilot[0])
 	{
 		snprintf(Players[Player_num].callsign, CALLSIGN_LEN + 1, "%s", GameArg.SysPilot);
+		snprintf(Observer_name, sizeof(Observer_name), "%s", GameArg.SysPilot);
 		if (new_player_config())
 			write_player_file();
 		return;
 	}
 	strncpy(Players[Player_num].callsign, WATCH_PILOT, CALLSIGN_LEN);
 	Players[Player_num].callsign[CALLSIGN_LEN] = 0;
+	snprintf(Observer_name, sizeof(Observer_name), "%s", WATCH_PILOT);
 	snprintf(filename, sizeof(filename), GameArg.SysUsePlayersDir ? "Players/%s.plr" : "%s.plr", WATCH_PILOT);
 	if (PHYSFSX_exists(filename, 0))
 		read_player_file();
@@ -359,7 +405,7 @@ static void try_next(void)
 		else if (Watch.have_direct && !Watch.num_games)
 			set_status("The game didn't answer.", "It may have ended.", "Esc: quit");
 		else if (Watch.have_direct)
-			set_status("The game didn't let us in.", "Hosts must allow observers.", "Esc: quit");
+			set_status("The game didn't let us in.", refused_why(), "Esc: quit");
 		else
 		{
 			if (Watch.num_games)
@@ -511,6 +557,14 @@ static void watch_poll(void)
 				Watch.quit = 1;
 				break;
 			}
+			// Watching one game (-watch_once, the app's Watch): it's over, so the session is too, unless the viewer
+			// picked another game
+			if (GameArg.MplWatchOnce && !Watch.have_next && !Watch.switching && !Watch.turned_away)
+			{
+				Watch.quit = 1;
+				break;
+			}
+			Watch.switching = 0;
 			// The game closed: it ended, we were dropped, or the viewer picked something in the Esc menu
 			if (Watch.turned_away)
 				skip_add(&Watch.host);
@@ -566,6 +620,8 @@ static void watch_poll(void)
  *   cam drop       drop a camera where the free camera is (up to 8; the state's "cams" lists them)
  *   cam go <n>     put the free camera at camera n     cam forget <n>   take camera n away
  *   auto 1|0       the auto camera, keeping every pilot in view (any other camera control turns it off)
+ *   inset <l> <t> <r> <b>  how much of the picture the app's panels cover from each side (0-1 of its width or
+ *                  height): the auto camera keeps the pilots in the rest
  *   quit
  * Only 127.0.0.1 is used, both ways, and commands from anywhere else are ignored.
  */
@@ -640,6 +696,17 @@ typedef struct ctl_buf
 
 static void chat_say(const char *text);
 static void chat_name(const char *text);
+
+enum { NDW_PILOTS = 1, NDW_GAME = 2, NDW_LINE = 3 }; // what's in a recording's own events (ND_EVENT_WATCH)
+
+// A line for the app that a replay shows again (kills, stats, chat): sent, and kept in the recording, if any
+static void ctl_line(const char *s, int n)
+{
+	if (Ctl.open)
+		sendto(Ctl.sock, s, n, 0, (struct sockaddr *)&Ctl.app, sizeof(Ctl.app));
+	if (Newdemo_record_all)
+		newdemo_record_watch(NDW_LINE, s, n);
+}
 
 static void put(ctl_buf *b, const char *text)
 {
@@ -726,6 +793,69 @@ static void stats_reset(void)
 
 	memset(&Stats, 0, sizeof(Stats));
 	Stats.game = game;
+}
+
+// The deaths heatmap: where each pilot died on this level, as the kills come (watch_kill), live or in a replay. Drawn
+// over the game's view when the app turns it on (heat_marks), so where deaths pile up glows hottest. A new level, or a
+// new game (a replay gone back: its kills come again, stats_reset), starts it over.
+#define HEAT_MAX 1024
+static struct
+{
+	int on;
+	int level, game;
+	int n;
+	vms_vector pos[HEAT_MAX];
+} Heat;
+
+static void heat_level(void)
+{
+	int game = Replay.on ? Replay.game : Stats.game;
+
+	if (Heat.level != Current_level_num || Heat.game != game)
+	{
+		Heat.level = Current_level_num;
+		Heat.game = game;
+		Heat.n = 0;
+	}
+}
+
+static void heat_add_at(const vms_vector *pos)
+{
+	heat_level();
+	if (Heat.n < HEAT_MAX)
+		Heat.pos[Heat.n++] = *pos;
+}
+
+// Each death while recording, with its place (heat_add), for the recording's .json (watch_record_done): its level, where
+// (in the mine's units, and the segment), who killed whom (-1: the reactor or a robot)
+#define REC_DEATHS_MAX 2048
+static struct
+{
+	int n;
+	struct { short level, seg, killer, killed; int x, y, z; } d[REC_DEATHS_MAX];
+} Rec_deaths;
+
+// Where a pilot died: their ship's place as the kill comes, which is where it blew up
+static void heat_add(int killer, int killed)
+{
+	int objnum = Players[killed].objnum;
+	const object *o;
+
+	if (objnum < 0 || objnum > Highest_object_index)
+		return;
+	o = &Objects[objnum];
+	heat_add_at(&o->pos);
+	if (Newdemo_state == ND_STATE_RECORDING && Rec_deaths.n < REC_DEATHS_MAX)
+	{
+		Rec_deaths.d[Rec_deaths.n].level = Current_level_num;
+		Rec_deaths.d[Rec_deaths.n].seg = o->segnum;
+		Rec_deaths.d[Rec_deaths.n].killer = killer;
+		Rec_deaths.d[Rec_deaths.n].killed = killed;
+		Rec_deaths.d[Rec_deaths.n].x = f2i(o->pos.x);
+		Rec_deaths.d[Rec_deaths.n].y = f2i(o->pos.y);
+		Rec_deaths.d[Rec_deaths.n].z = f2i(o->pos.z);
+		Rec_deaths.n++;
+	}
 }
 
 // A weapon's slot (0-9), or -1: flares, robots' weapons. *blob: a smart missile's blob.
@@ -828,6 +958,7 @@ void watch_kill(int killer, int killed)
 
 	if (!GameArg.MplWatch || !Ctl.open || killed < 0 || killed >= MAX_PLAYERS)
 		return;
+	heat_add(killer, killed);
 	if (killer >= 0 && killer != killed && Stats.last_hit[killed].by == killer && Stats.last_hit[killed].at &&
 		GameTime64 - Stats.last_hit[killed].at < STAT_KILL_HIT)
 		weapon = Stats.last_hit[killed].weapon;
@@ -856,8 +987,17 @@ void watch_kill(int killer, int killed)
 		put(&b, Stat_causes[cause]);
 		put(&b, "\"");
 	}
+	// Where they died (the mine's units), for a replay's deaths heatmap (heat_replay_kill)
+	if (Players[killed].objnum >= 0 && Players[killed].objnum <= Highest_object_index)
+	{
+		const vms_vector *at = &Objects[Players[killed].objnum].pos;
+
+		putf(&b, ",\"pos\":[%d", f2i(at->x));
+		putf(&b, ",%d", f2i(at->y));
+		putf(&b, ",%d]", f2i(at->z));
+	}
 	put(&b, "}\n");
-	sendto(Ctl.sock, b.s, b.n, 0, (struct sockaddr *)&Ctl.app, sizeof(Ctl.app));
+	ctl_line(b.s, b.n);
 }
 
 // Each pilot's counts so far, once a second while watching
@@ -887,7 +1027,7 @@ static void stats_send(void)
 		put(&b, "]}");
 	}
 	put(&b, "]}\n");
-	sendto(Ctl.sock, b.s, b.n, 0, (struct sockaddr *)&Ctl.app, sizeof(Ctl.app));
+	ctl_line(b.s, b.n);
 }
 
 // What a pilot is carrying, as the game's own HUD shows it (gauges.c): observers get it from the pilots' ship
@@ -1058,6 +1198,8 @@ static int Scores_up; // the scores screen between levels or at the end (kmatrix
 
 static const char *phase_name(void)
 {
+	if (Game_wind && Replay.on)
+		return Scores_up ? "scores" : "watching";
 	if (Game_wind && Watch.state == WS_WATCHING)
 		return Scores_up ? "scores" : Play ? "playing" : "watching";
 	if (Watch.busy && !Game_wind)
@@ -1075,10 +1217,27 @@ static const char *phase_name(void)
 	}
 }
 
+// How long the host's been silent, while watching a game whose host can go quiet without a word (host_gone_frame
+// says when that's too long); 0 when it isn't being timed: not watching, between levels, or already leaving.
+#define WATCH_HOST_SILENT (F1_0 * 10)
+#define WATCH_SETTLE (F1_0 * 5) // just in, the list may not be filled in yet
+#define WATCH_HOST_LOST_SHOW (F1_0 * 2) // a stall the app says (ctl_send_state): shorter ones are only lag
+static fix64 host_silence(void)
+{
+	fix64 now = timer_query(), heard = Obs_host_heard;
+
+	if (!Game_wind || Replay.on || Watch.state != WS_WATCHING || !(Game_mode & GM_MULTI) || !is_observer() ||
+	    multi_i_am_master() || Scores_up || Ctl.close_game)
+		return 0;
+	if (heard < Watch.since)
+		heard = Watch.since; // since we joined, not some earlier game
+	return now > heard ? now - heard : 0;
+}
+
 static void ctl_send_state(void)
 {
 	ctl_buf b;
-	int i, watching = Game_wind && Watch.state == WS_WATCHING && (Game_mode & GM_MULTI) && !Ctl.close_game;
+	int i, watching = Game_wind && ((Watch.state == WS_WATCHING && (Game_mode & GM_MULTI)) || Replay.on) && !Ctl.close_game;
 
 	b.n = 0;
 	b.s[0] = 0;
@@ -1098,6 +1257,16 @@ static void ctl_send_state(void)
 		put_str(&b, Watch.notice, sizeof(Watch.notice));
 	}
 	putf(&b, ",\"volume\":%d", Watch_volume);
+	// The host gone quiet (lost packets, or its game died): how long, and how long before it's taken to have gone and
+	// the game's left (host_gone_frame), in milliseconds; the app counts it down
+	{
+		fix64 quiet = host_silence();
+		if (quiet >= WATCH_HOST_LOST_SHOW)
+		{
+			putf(&b, ",\"host_lost\":{\"silent\":%d", (int)((quiet * 1000) >> 16));
+			putf(&b, ",\"left\":%d}", quiet < WATCH_HOST_SILENT ? (int)(((WATCH_HOST_SILENT - quiet) * 1000) >> 16) : 0);
+		}
+	}
 	if (watching)
 	{
 		put(&b, ",\"game\":{\"name\":");
@@ -1106,7 +1275,7 @@ static void ctl_send_state(void)
 		put_str(&b, Netgame.mission_title, MISSION_NAME_LEN);
 		putf(&b, ",\"level\":%d", Current_level_num);
 		putf(&b, ",\"mode\":%d", Netgame.gamemode);
-		putf(&b, ",\"teams\":%d", (Game_mode & GM_TEAM) ? 1 : 0);
+		putf(&b, ",\"teams\":%d", (WATCHED_MODE & GM_TEAM) ? 1 : 0);
 		// The kill goal that ends the level, if the host set one (each pilot's count toward it is goal_count)
 		if (Netgame.KillGoal)
 			putf(&b, ",\"goal\":%d", Netgame.KillGoal * 10);
@@ -1114,9 +1283,27 @@ static void ctl_send_state(void)
 		if (Scores_up)
 			putf(&b, ",\"final\":%d", Current_mission && Current_level_num == Last_level ? 1 : 0);
 		put(&b, "}");
+		if (Replay.on)
+		{
+			// Where the replay is and how long it is (milliseconds), whether it's paused or at the end, its speed (%)
+			putf(&b, ",\"replay\":{\"t\":%d", (int)(((long long)newdemo_replay_time() * 1000) >> 16));
+			putf(&b, ",\"len\":%d", (int)(((long long)Replay.length * 1000) >> 16));
+			putf(&b, ",\"paused\":%d", Newdemo_vcr_state == ND_STATE_PAUSED ? 1 : 0);
+			putf(&b, ",\"end\":%d", newdemo_replay_at_end() ? 1 : 0);
+			putf(&b, ",\"speed\":%d", (int)(Replay.speed * 100 + 0.5));
+			put(&b, ",\"file\":");
+			put_str(&b, GameArg.MplWatchDemo, 200);
+			put(&b, "}");
+		}
 		putf(&b, ",\"following\":%d", is_observing_player() ? Current_obs_player : -1);
 		putf(&b, ",\"third\":%d", Obs_at_distance ? 1 : 0);
 		putf(&b, ",\"auto\":%d", auto_on());
+		// The deaths heatmap, while it's on: how many deaths it has on this level
+		if (Heat.on)
+		{
+			heat_level();
+			putf(&b, ",\"heat\":%d", Heat.n);
+		}
 		put_cams(&b);
 		put(&b, ",\"players\":[");
 		for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
@@ -1129,15 +1316,22 @@ static void ctl_send_state(void)
 			putf(&b, ",\"deaths\":%d", Players[i].net_killed_total);
 			// Toward the kill goal: kills less suicides (multi.c, multi_compute_kill)
 			putf(&b, ",\"goal_count\":%d", Players[i].KillGoalCount);
-			putf(&b, ",\"team\":%d", (Game_mode & GM_TEAM) ? get_team(i) : -1);
-			putf(&b, ",\"color\":%d", (Game_mode & GM_TEAM) ? get_color_for_team(get_team(i)) : Netgame.players[i].color);
+			putf(&b, ",\"team\":%d", (WATCHED_MODE & GM_TEAM) ? get_team(i) : -1);
+			putf(&b, ",\"color\":%d", (WATCHED_MODE & GM_TEAM) ? get_color_for_team(get_team(i)) : Netgame.players[i].color);
 			putf(&b, ",\"playing\":%d", Players[i].connected == CONNECT_PLAYING ? 1 : 0);
 			// How a pilot not playing left the level: 5 escape tunnel, 6 escaped, 3 died in the mine (multi.h)
 			if (Players[i].connected != CONNECT_PLAYING)
 				putf(&b, ",\"connected\":%d", Players[i].connected);
 			// Ping to the host, when the host sends its list (net_udp_ping_frame); the host's own pilot has none
-			if (observer_has_pings() && i != multi_who_is_master())
+			if (!Replay.on && observer_has_pings() && i != multi_who_is_master())
 				putf(&b, ",\"ping\":%d", Netgame.players[i].ping);
+			// Seconds since this observer last heard from the pilot (the host forwards their ship data): a pilot whose
+			// game died without a word stays "playing", as observers don't time pilots out (net_udp_timeout_check)
+			if (!Replay.on && is_observer() && Players[i].connected == CONNECT_PLAYING && i != Player_num && Netgame.players[i].LastPacketTime)
+				putf(&b, ",\"heard\":%d", (int)((timer_query() - Netgame.players[i].LastPacketTime) / F1_0));
+			// A computer opponent (bot.h: by its rank), for the app and the recorder to tell bot-only games
+			if (bot_is_pilot_bot(i))
+				put(&b, ",\"bot\":1");
 			put_loadout(&b, &Players[i]);
 			put(&b, "}");
 		}
@@ -1169,7 +1363,10 @@ static void ctl_join(const char *where)
 	Watch.have_next = 0;
 	Watch.num_skip = 0; // the viewer asked for it: try even a game that turned us away
 	if (Game_wind)
+	{
+		Watch.switching = 1;
 		Ctl.close_game = 1;
+	}
 	else
 		scan();
 }
@@ -1676,6 +1873,12 @@ static struct
 	double calm_from;
 	int in_range;                // the way it looks from has been between AUTO_EL_LOW and AUTO_EL_HIGH up (auto_elev)            // where it was going when the settling began (0: not settling)
 } Auto;
+// How much of the picture the app's panels cover from each side ("inset"), as parts of its width or height: the auto
+// camera fits the pilots in the rest, and puts their middle in its middle. It glides there as a panel opens or closes.
+#define AUTO_INSET_S 0.4
+#define AUTO_INSET_MAX 0.45 // no side covers more than this (with both covered, at least a tenth is left)
+enum { INSET_L, INSET_T, INSET_R, INSET_B };
+static struct { double want[4], now[4], v[4]; } Inset;
 // Each segment's middle and how far its corners reach, for this level: a way that passes further off misses it
 static struct { int level, n; dvec mid[MAX_SEGMENTS]; double reach[MAX_SEGMENTS]; } Auto_segs;
 
@@ -1864,26 +2067,53 @@ static void auto_basis(dvec back, dvec *r, dvec *u)
 	*u = dcross(f, *r);
 }
 
-// How far back from the middle, that way, fits every pilot in the picture
+// How wide the picture is, as tangents of half its angles across and up (as g3_point_2_vec works it out)
+static void auto_tans(double *tx, double *ty)
+{
+	*tx = Matrix_scale.x > 0 ? f2fl(Matrix_scale.z) / f2fl(Matrix_scale.x) : 1;
+	*ty = Matrix_scale.y > 0 ? f2fl(Matrix_scale.z) / f2fl(Matrix_scale.y) : 0.75;
+}
+
+// The part of the picture the panels leave: its middle (-1 to 1, right and up) and half its width and height (0 to 1)
+static void auto_open(double *cx, double *cy, double *hw, double *hh)
+{
+	*cx = Inset.now[INSET_L] - Inset.now[INSET_R];
+	*cy = Inset.now[INSET_B] - Inset.now[INSET_T];
+	*hw = 1 - Inset.now[INSET_L] - Inset.now[INSET_R];
+	*hh = 1 - Inset.now[INSET_T] - Inset.now[INSET_B];
+}
+
+// How far back from the middle, that way, fits every pilot in the part of the picture the panels leave, the camera
+// moved across with what it looks at (auto_frame) so the middle shows in that part's middle
 static double auto_fit(dvec back, const dvec *at, const double *size, int n, dvec mid)
 {
 	dvec r, u, f = dscale(back, -1);
-	double tx, ty, need = AUTO_NEAREST;
+	double tx, ty, cx, cy, hw, hh, need = AUTO_NEAREST;
 	int i;
 
 	auto_basis(back, &r, &u);
-	// How wide the picture is, as tangents of half its angles across and up (as g3_point_2_vec works it out)
-	tx = Matrix_scale.x > 0 ? f2fl(Matrix_scale.z) / f2fl(Matrix_scale.x) : 1;
-	ty = Matrix_scale.y > 0 ? f2fl(Matrix_scale.z) / f2fl(Matrix_scale.y) : 0.75;
+	auto_tans(&tx, &ty);
+	auto_open(&cx, &cy, &hw, &hh);
+	// A pilot o across from the middle (z further on), the camera d back, shows at (o + c d) / (d + z) across as a
+	// tangent, c where the middle shows. Between lo and hi, w either side of c, takes d at least (o - hi z) / w and
+	// (lo z - o) / w; the same up; each with the ship's size round it. (With nothing covered: |o| / w - z, as before.)
 	for (i = 0; i < n; i++)
 	{
 		dvec o = dsub(at[i], mid);
-		double x = fabs(ddot(o, r)) + size[i] * 2, y = fabs(ddot(o, u)) + size[i] * 2, z = ddot(o, f), d;
+		double ox = ddot(o, r), oy = ddot(o, u), sz = size[i] * 2, z = ddot(o, f), d;
+		double wx = tx * hw * AUTO_FILL, wy = ty * hh * AUTO_FILL; // half the open part, as tangents
+		double hix = cx * tx + wx, lox = cx * tx - wx, hiy = cy * ty + wy, loy = cy * ty - wy;
 
-		d = x / (tx * AUTO_FILL) - z;
+		d = (ox + sz - hix * z) / wx;
 		if (d > need)
 			need = d;
-		d = y / (ty * AUTO_FILL) - z;
+		d = (lox * z - ox + sz) / wx;
+		if (d > need)
+			need = d;
+		d = (oy + sz - hiy * z) / wy;
+		if (d > need)
+			need = d;
+		d = (loy * z - oy + sz) / wy;
 		if (d > need)
 			need = d;
 	}
@@ -2069,6 +2299,17 @@ static void auto_frame(void)
 	dt = Auto.last && now > Auto.last ? f2fl(now - Auto.last) : 0;
 	if (dt > 0.25)
 		dt = 0.25;
+	// Toward what the panels cover now: gliding, unless it's only just come on (then there already)
+	for (i = 0; i < 4; i++)
+	{
+		if (!Auto.last)
+		{
+			Inset.now[i] = Inset.want[i];
+			Inset.v[i] = 0;
+		}
+		else
+			Inset.now[i] = auto_spring(Inset.now[i], &Inset.v[i], Inset.want[i], AUTO_INSET_S, dt);
+	}
 	Auto.last = now;
 	if (Auto.level != Current_level_num)
 	{
@@ -2225,11 +2466,16 @@ static void auto_frame(void)
 		}
 	}
 
-	// Panned: the camera and what it looks at moved across together
+	// Panned: the camera and what it looks at moved across together; by the viewer, and so the middle shows in the
+	// middle of what the panels leave (auto_fit)
 	{
 		dvec r = dv(&ConsoleObject->orient.rvec), u = dv(&ConsoleObject->orient.uvec);
+		double tx, ty, cx, cy, hw, hh;
 
-		look = dadd(Auto.mid, dadd(dscale(r, Auto.off_r * Auto.dist), dscale(u, Auto.off_u * Auto.dist)));
+		auto_tans(&tx, &ty);
+		auto_open(&cx, &cy, &hw, &hh);
+		look = dadd(Auto.mid, dadd(dscale(r, (Auto.off_r - cx * tx) * Auto.dist),
+		                           dscale(u, (Auto.off_u - cy * ty) * Auto.dist)));
 	}
 	pos = dadd(look, dscale(Auto.cur_back, Auto.dist));
 	p = vv(pos);
@@ -2512,6 +2758,14 @@ static int ap_far_segment(dvec pos)
 
 // For testing (-autohost, -autojoin): host a game (the pilot's saved settings, the -automission or last mission) or
 // join one, with nothing to press. At the start, and from the main menu each time a game has ended (menu.c).
+// A test bot's pilot (-autohost, -autojoin with -pilot): one not made yet is made with the game's defaults, as -watch
+// and -join do. Left to the main menu, a new one had no settings (its frame-rate cap 0: calc_frame_time divided by it).
+void watch_auto_pilot(void)
+{
+	if ((GameArg.MplAutohost || GameArg.MplAutojoin) && !GameArg.MplWatch && !GameArg.MplJoin)
+		watch_pilot();
+}
+
 void watch_auto_start(void)
 {
 	if (GameArg.MplAutohost)
@@ -2549,6 +2803,12 @@ void watch_autopilot(void)
 	vms_vector v, up;
 	dvec aim_loot = { 0, 0, 0 };
 	int i, have_loot = 0, exit_side = 0, exit_seg = -1, leaving;
+
+	if (GameArg.MplBot)
+	{
+		bot_frame(); // a computer opponent, not the test autopilot (bot.c)
+		return;
+	}
 
 	if (!(Game_mode & GM_MULTI) || is_observer() || !me)
 		return;
@@ -2881,6 +3141,14 @@ static void ctl_command(char *cmd)
 	// middle of joining (watch_progress): only quit, which stops the download
 	if ((Play || Watch.busy) && strcmp(cmd, "quit"))
 		return;
+	if (Replay.on)
+	{
+		if (!strncmp(cmd, "join ", 5) || !strcmp(cmd, "rescan") || !strncmp(cmd, "say ", 4) || !strncmp(cmd, "name ", 5))
+			return; // nobody to join or talk to in a recording
+		if (!strcmp(cmd, "quit"))
+			Replay.closing = 1;
+		replay_command(cmd);
+	}
 
 	if (!strncmp(cmd, "follow ", 7))
 	{
@@ -3045,6 +3313,17 @@ static void ctl_command(char *cmd)
 	}
 	else if (!strncmp(cmd, "steady ", 7))
 		Bob.on = atoi(cmd + 7) == 1;
+	else if (!strncmp(cmd, "heat ", 5))
+		Heat.on = atoi(cmd + 5) == 1;
+	else if (!strncmp(cmd, "inset ", 6))
+	{
+		double in[4];
+		int k;
+
+		if (sscanf(cmd + 6, "%lf %lf %lf %lf", &in[0], &in[1], &in[2], &in[3]) == 4)
+			for (k = 0; k < 4; k++)
+				Inset.want[k] = !(in[k] > 0) ? 0 : in[k] > AUTO_INSET_MAX ? AUTO_INSET_MAX : in[k];
+	}
 	else if (!strcmp(cmd, "rescan"))
 	{
 		GameArg.MplWatchHost = NULL;
@@ -3089,10 +3368,70 @@ static int mark_sphere(char *s, int room, const g3s_point *mid, const object *o)
 #undef H
 }
 
+// The deaths heatmap (Heat), for the app to draw over the game's view (watch_marks): each place a pilot died that's in
+// the picture, as [x, y, radius, seen]: where and how big in thousandths of the picture, and 1 if nothing's between it
+// and the camera (the app draws the others fainter). From outside the mine (the auto camera's cutaway) all are seen.
+#define HEAT_RADIUS (F1_0 * 12)
+#define HEAT_NEAR (F1_0 * 3)
+#define HEAT_SENT_MAX 160
+static int heat_marks(char *s, int room)
+{
+	int i, n = 0, sent = 0, w = grd_curcanv->cv_bitmap.bm_w, h = grd_curcanv->cv_bitmap.bm_h, seg;
+
+	if (!Heat.on || Play || !Viewer || w <= 0 || h <= 0)
+		return 0;
+	heat_level();
+	seg = find_point_seg(&Viewer->pos, Viewer->segnum); // where the camera really is: -1 outside the mine
+	for (i = 0; i < Heat.n && sent < HEAT_SENT_MAX && n < room - 40; i++)
+	{
+		g3s_point p, top;
+		vms_vector up;
+		fvi_query fq;
+		fvi_info hit;
+		int x, y, r, seen = 1, k;
+
+		g3_rotate_point(&p, &Heat.pos[i]);
+		if (p.p3_z < HEAT_NEAR)
+			continue; // behind the camera, or in it
+		g3_project_point(&p);
+		if (p.p3_flags & PF_OVERFLOW)
+			continue;
+		x = (int)(f2fl(p.p3_sx) * 1000 / w);
+		y = (int)(f2fl(p.p3_sy) * 1000 / h);
+		if (x < -300 || x > 1300 || y < -300 || y > 1300)
+			continue;
+		vm_vec_scale_add(&up, &Heat.pos[i], &Viewer->orient.uvec, HEAT_RADIUS);
+		g3_rotate_point(&top, &up);
+		g3_project_point(&top);
+		r = (top.p3_flags & PF_OVERFLOW) ? 0 : abs((int)(f2fl(p.p3_sy - top.p3_sy) * 1000 / h));
+		if (r <= 0)
+			continue;
+		if (r > 500)
+			r = 500;
+		// A wall between it and the camera
+		if (seg >= 0)
+		{
+			fq.p0 = &Viewer->pos;
+			fq.p1 = &Heat.pos[i];
+			fq.startseg = seg;
+			fq.rad = 0;
+			fq.thisobjnum = Viewer - Objects;
+			fq.ignore_obj_list = NULL;
+			fq.flags = FQ_TRANSWALL; // through grates and glass
+			k = find_vector_intersection(&fq, &hit);
+			if (k == HIT_WALL && vm_vec_dist(&hit.hit_pnt, &Heat.pos[i]) > F1_0 * 2)
+				seen = 0;
+		}
+		n += snprintf(s + n, room - n, "%s[%d,%d,%d,%d]", sent ? "," : "", x, y, r, seen);
+		sent++;
+	}
+	return n;
+}
+
 void watch_marks(void)
 {
 	static fix64 last;
-	char s[2000];
+	char s[6000];
 	int n, i, first = 1, w = grd_curcanv->cv_bitmap.bm_w, h = grd_curcanv->cv_bitmap.bm_h;
 	fix64 now = timer_query();
 
@@ -3162,6 +3501,9 @@ void watch_marks(void)
 		n += snprintf(s + n, sizeof(s) - n, "%s[%d,%d,%d,%d]", first ? "" : ",", i, x, y, f2i(p.p3_z));
 		first = 0;
 	}
+	// The deaths heatmap's places in sight, while it's on (heat_marks)
+	n += snprintf(s + n, sizeof(s) - n, "],\"h\":[");
+	n += heat_marks(s + n, (int)sizeof(s) - n - 8);
 	n += snprintf(s + n, sizeof(s) - n, "]}");
 	sendto(Ctl.sock, s, n, 0, (struct sockaddr *)&Ctl.app, sizeof(Ctl.app));
 }
@@ -3348,7 +3690,7 @@ static void chat_send(int from, const char *name, const char *text, int self)
 	if (self)
 		put(&b, ",\"self\":1");
 	put(&b, "}\n");
-	sendto(Ctl.sock, b.s, b.n, 0, (struct sockaddr *)&Ctl.app, sizeof(Ctl.app));
+	ctl_line(b.s, b.n);
 }
 
 // A pilot's message (multi.c, multi_do_message): only what they said to everyone, as the game shows observers
@@ -3379,7 +3721,7 @@ void watch_obs_chat(const char *text)
 	memcpy(name, text, n);
 	name[n] = 0;
 	if (Chat.last[0] && !strcmp(colon + 2, Chat.last) && timer_query() - Chat.last_at < F1_0 * 30 &&
-		!strcmp(name, Chat.name[0] ? Chat.name : Players[Player_num].callsign))
+		!strcmp(name, Chat.name[0] ? Chat.name : watch_observer_name() ? watch_observer_name() : Players[Player_num].callsign))
 	{
 		Chat.last[0] = 0;
 		return;
@@ -3405,12 +3747,12 @@ static void chat_say(const char *text)
 		n = MAX_MESSAGE_LEN - 1;
 	memcpy(Network_message, text, n);
 	Network_message[n] = 0;
-	// Under the viewer's chat name: the packet carries the callsign
-	memcpy(callsign, Players[Player_num].callsign, sizeof(callsign));
+	// Under the viewer's chat name: the packet carries the observer's name (watch_observer_name)
+	memcpy(callsign, Observer_name, sizeof(callsign));
 	if (Chat.name[0])
-		memcpy(Players[Player_num].callsign, Chat.name, sizeof(Chat.name));
+		snprintf(Observer_name, sizeof(Observer_name), "%s", Chat.name);
 	multi_send_obs_message();
-	memcpy(Players[Player_num].callsign, callsign, sizeof(callsign));
+	memcpy(Observer_name, callsign, sizeof(callsign));
 	snprintf(Chat.last, sizeof(Chat.last), "%s", Network_message);
 	Chat.last_at = timer_query();
 	chat_send(-1, Chat.name[0] ? Chat.name : callsign, Network_message, 1);
@@ -3451,6 +3793,61 @@ int watch_lobby(void)
 	return Watch.quit;
 }
 
+// The game being watched is over, so leave it (the watch screen comes back, or with -watch_once the engine quits):
+// - its host quit, or every pilot has: their quit messages reach observers too, and mark them disconnected (a pilot
+//   leaving the level by the exit isn't: that's another state). A host that only watches never plays, so its own
+//   doesn't count.
+// - its host has gone quiet mid-level: it crashed or was killed, which nobody tells an observer, and observers never
+//   time the host out (net_udp_timeout_check). Its ship data comes several times a second while a level's on;
+//   between levels (the scores screen) it can be quiet a while, so only during one. Long enough not to take a
+//   stall (lag, lost packets) for its end.
+static void host_gone_frame(void)
+{
+	fix64 now = timer_query();
+	int i, anyone = 0;
+
+	if (!Game_wind || Replay.on || Watch.state != WS_WATCHING || !(Game_mode & GM_MULTI) || !is_observer() ||
+	    multi_i_am_master() || Scores_up || Ctl.close_game)
+		return;
+	if (now - Watch.since >= WATCH_SETTLE && N_players > 0)
+	{
+		for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
+			if (Players[i].connected != CONNECT_DISCONNECTED && !(i == 0 && Netgame.host_is_obs))
+				anyone = 1;
+		if (!Netgame.host_is_obs && Players[0].connected == CONNECT_DISCONNECTED)
+		{
+			con_printf(CON_URGENT, "Watch: the host left: its game is over\n");
+			Ctl.close_game = 1;
+			return;
+		}
+		if (!anyone)
+		{
+			con_printf(CON_URGENT, "Watch: every pilot has left: the game is over\n");
+			Ctl.close_game = 1;
+			return;
+		}
+	}
+	if (host_silence() < WATCH_HOST_SILENT)
+		return;
+	con_printf(CON_URGENT, "Watch: nothing from the host in %d seconds: its game has gone\n", (int)(WATCH_HOST_SILENT / F1_0));
+	Ctl.close_game = 1;
+}
+
+// Watching, each pilot's name as the host lists them (its game info). The observer's own name sat in the host's slot
+// before it joined (-pilot, or "watcher"), and joining a game still in its lobby left it there: the host showed, and
+// was recorded, under the observer's name.
+static void names_frame(void)
+{
+	int i;
+
+	if (!Game_wind || Replay.on || Watch.state != WS_WATCHING || !(Game_mode & GM_NETWORK) || !is_observer() ||
+	    multi_i_am_master())
+		return;
+	for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
+		if (Netgame.players[i].callsign[0] && strncmp(Players[i].callsign, Netgame.players[i].callsign, CALLSIGN_LEN))
+			memcpy(Players[i].callsign, Netgame.players[i].callsign, CALLSIGN_LEN + 1);
+}
+
 void watch_frame(void)
 {
 	ctl_tick();
@@ -3467,6 +3864,8 @@ void watch_frame(void)
 	look_frame();
 	auto_frame();
 	apply_size();
+	names_frame();
+	host_gone_frame();
 	if (Ctl.close_game && Game_wind)
 	{
 		Ctl.close_game = 0;
@@ -3529,12 +3928,35 @@ void watch_start(void)
 	set_status(Play ? "Joining..." : "Looking for games to watch...", "                                ", "Esc: quit");
 	Watch.state = WS_IDLE;
 	Game_mode = GM_GAME_OVER;
-	newmenu_do3(Play ? "JOIN" : "WATCH", NULL, 3, Watch.items, watch_handler, NULL, 0, NULL);
+	// A recording (-watch_demo): into it, or say it couldn't, and quit
+	if (GameArg.MplWatchDemo)
+	{
+		if (replay_start())
+			return;
+		Game_mode = GM_GAME_OVER;
+		set_status("Couldn't play that recording.", GameArg.MplWatchDemo, "");
+		Watch.state = WS_FAILED;
+		Watch.since = timer_query();
+	}
+	newmenu_do3(GameArg.MplWatchDemo ? "REPLAY" : Play ? "JOIN" : "WATCH", NULL, 3, Watch.items, watch_handler, NULL, 0, NULL);
 }
 
-void watch_turned_away(void)
+void watch_turned_away(int reason)
 {
 	Watch.turned_away = 1;
+	Watch.refused = reason + 1;
+}
+
+// Why the host turned us away, as it said (net_udp_process_dump)
+static const char *refused_why(void)
+{
+	switch (Watch.refused - 1)
+	{
+		case DUMP_CLOSED:   return "It's closed: its host lets nobody join.";
+		case DUMP_FULL:     return "It has no room for another observer.";
+		case DUMP_ENDLEVEL: return "It's between levels: trying again.";
+		default:            return "Hosts must allow observers.";
+	}
 }
 
 void watch_game_menu(void)
@@ -3580,6 +4002,815 @@ void watch_game_menu(void)
 	}
 	// Leaving the game brings the watch screen back, which does the rest
 	window_close(Game_wind);
+}
+
+/* ---------- Recording what's watched (-watch_record), and replaying it (-watch_demo) ----------
+ *
+ * Watching with -watch_record, each game is recorded as a demo (newdemo.c) that has every object in every frame, not
+ * just what the watcher's camera drew, and nothing of the watcher's own view: no camera, no HUD, no flashes, and no
+ * sounds as they sounded where the camera was, only where in the mine they were made. Its own events (ND_EVENT_WATCH)
+ * add what the app shows: each pilot's state, the game's details, the lines the app was sent (kills, stats, chat),
+ * and the sounds. When it ends, a .json next to it says what it was, for the app's list of replays.
+ *
+ * -watch_demo <file> plays one back as if it were being watched: the camera is the app's (follow a pilot, first or
+ * third person, fly free, orbit, the auto camera, dropped cameras), the overlay gets its lines again, and the state
+ * says where the replay is ("replay"). Commands: pause, play, seek <ms>, speed <percent>.
+ */
+
+#define NDW_SOUND 4                // a sound, where it was made (or on what), for the camera to hear it from wherever
+#define REC_GAME_EVERY 20          // recorded frames (a second) between the game's details: a replay going anywhere soon has them
+#define REPLAY_FLY_SPEED (F1_0*80) // the free camera's speed, flown with the keys (the mine's units a second)
+#define REPLAY_CAMERA_SIG (-2)     // the replay camera's signature: no recorded object's (they're shorts from 0)
+#define REPLAY_CAMERA_RAD (F1_0*2)    // how near a wall the free camera flies
+
+static struct
+{
+	int frames;
+	time_t started;
+	fix64 started_at;
+	int level;
+	int most; // the most pilots playing in it at once (playing_pilots)
+	int humans; // the most of them at once who weren't bots (bot.h)
+} Rec;
+
+// The recording's own events, little-endian
+typedef struct { ubyte b[ND_WATCH_MAX]; int n; } wbuf;
+typedef struct { const ubyte *b; int n, at; } rbuf;
+
+static void w8(wbuf *w, int v)
+{
+	if (w->n < ND_WATCH_MAX)
+		w->b[w->n++] = (ubyte)v;
+}
+static void w16(wbuf *w, int v) { w8(w, v); w8(w, v >> 8); }
+static void w32(wbuf *w, int v) { w16(w, v); w16(w, v >> 16); }
+static void wstr(wbuf *w, const char *s, int max)
+{
+	int n = 0, i;
+
+	while (s && n < max && n < 255 && s[n])
+		n++;
+	w8(w, n);
+	for (i = 0; i < n; i++)
+		w8(w, s[i]);
+}
+
+static int r8(rbuf *r) { return r->at < r->n ? r->b[r->at++] : 0; }
+static int r16(rbuf *r) { int lo = r8(r); return (short)(lo | (r8(r) << 8)); }
+static int r32(rbuf *r) { unsigned lo = (unsigned)r16(r) & 0xffff; return (int)(lo | ((unsigned)r16(r) << 16)); }
+static void rstr(rbuf *r, char *s, int size)
+{
+	int n = r8(r), i;
+
+	for (i = 0; i < n; i++)
+	{
+		int c = r8(r);
+
+		if (i < size - 1)
+			s[i] = (char)c;
+	}
+	s[n < size - 1 ? n : size - 1] = 0;
+}
+
+void watch_record_start(void)
+{
+	memset(&Rec, 0, sizeof(Rec));
+	Rec_deaths.n = 0;
+	Rec.started = time(NULL);
+	Rec.started_at = timer_query();
+	Rec.level = Current_level_num;
+}
+
+static int bot_mask(void); // below, with the pilots
+
+// The game's details: what the overlay names and colours things by
+static void record_game(void)
+{
+	static wbuf w;
+	int i;
+
+	w.n = 0;
+	w8(&w, 1); // this layout
+	wstr(&w, Netgame.game_name, NETGAME_NAME_LEN);
+	wstr(&w, Netgame.mission_title, MISSION_NAME_LEN);
+	wstr(&w, Netgame.mission_name, 8);
+	w8(&w, Netgame.gamemode);
+	w32(&w, Netgame.KillGoal);
+	w8(&w, Netgame.host_is_obs);
+	w8(&w, Netgame.team_vector);
+	wstr(&w, Netgame.team_name[0], CALLSIGN_LEN);
+	wstr(&w, Netgame.team_name[1], CALLSIGN_LEN);
+	w16(&w, Netgame.PacketsPerSec);
+	w8(&w, MAX_PLAYERS);
+	for (i = 0; i < MAX_PLAYERS; i++)
+		w8(&w, Netgame.players[i].color);
+	w8(&w, bot_mask()); // which pilots are bots (added after: older replays read layout 1 without it)
+	newdemo_record_watch(NDW_GAME, w.b, w.n);
+}
+
+// Each pilot, as the overlay and the cockpit show them
+static void record_pilots(void)
+{
+	static wbuf w;
+	int i, k;
+
+	w.n = 0;
+	w8(&w, 1); // this layout
+	w8(&w, N_players);
+	for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
+	{
+		player *p = &Players[i];
+
+		wstr(&w, p->callsign, CALLSIGN_LEN);
+		w8(&w, p->connected);
+		w32(&w, p->shields);
+		w32(&w, p->energy);
+		w32(&w, (int)p->flags);
+		w8(&w, p->laser_level);
+		w8(&w, p->primary_weapon);
+		w8(&w, p->secondary_weapon);
+		w8(&w, p->primary_weapon_flags);
+		w8(&w, p->secondary_weapon_flags);
+		for (k = 0; k < MAX_PRIMARY_WEAPONS; k++)
+			w16(&w, p->primary_ammo[k]);
+		for (k = 0; k < MAX_SECONDARY_WEAPONS; k++)
+			w16(&w, p->secondary_ammo[k]);
+		w16(&w, p->net_kills_total);
+		w16(&w, p->net_killed_total);
+		w16(&w, p->KillGoalCount);
+		w32(&w, p->score);
+	}
+	newdemo_record_watch(NDW_PILOTS, w.b, w.n);
+}
+
+// The pilots playing now: not those who've left, nor (watching) those not heard from in 15 seconds, whose game died
+// without a word (an observer's never told they've gone: net_udp_timeout_check)
+static int playing_pilots(void)
+{
+	int i, n = 0;
+
+	for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
+	{
+		if (Players[i].connected != CONNECT_PLAYING)
+			continue;
+		if (is_observer() && i != Player_num && Netgame.players[i].LastPacketTime &&
+		    timer_query() - Netgame.players[i].LastPacketTime >= F1_0 * 15)
+			continue;
+		n++;
+	}
+	return n;
+}
+
+// Which pilots are bots, as bits; and how many of those playing aren't
+static int bot_mask(void)
+{
+	int i, m = 0;
+
+	for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
+		if (bot_is_pilot_bot(i))
+			m |= 1 << i;
+	return m;
+}
+
+static int playing_humans(void)
+{
+	int i, n = playing_pilots();
+
+	for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
+		if (Players[i].connected == CONNECT_PLAYING && bot_is_pilot_bot(i))
+			n--;
+	return n;
+}
+
+void watch_record_frame(void)
+{
+	int n;
+
+	if (!Newdemo_record_all)
+		return;
+	n = playing_pilots();
+	if (n > Rec.most)
+		Rec.most = n;
+	n = playing_humans();
+	if (n > Rec.humans)
+		Rec.humans = n;
+	if (Rec.frames % REC_GAME_EVERY == 0)
+		record_game();
+	record_pilots();
+	Rec.frames++;
+}
+
+// A one-off sound (digiobj.c): on an object (its signature) or at a place, as loud and as far as it carries
+void watch_record_sound(int soundnum, int signature, int segnum, const vms_vector *pos, fix max_volume, fix max_distance)
+{
+	wbuf w;
+
+	if (!Newdemo_record_all)
+		return;
+	w.n = 0;
+	w16(&w, soundnum);
+	w8(&w, signature >= 0);
+	w16(&w, (short)signature); // as the recording keeps objects' signatures (newdemo.c, nd_write_object)
+	w16(&w, segnum);
+	w32(&w, pos->x);
+	w32(&w, pos->y);
+	w32(&w, pos->z);
+	w32(&w, max_volume);
+	w32(&w, max_distance);
+	newdemo_record_watch(NDW_SOUND, w.b, w.n);
+}
+
+static void clean_name(char *s)
+{
+	for (; *s; s++)
+		if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || (*s >= '0' && *s <= '9') || *s == '-' || *s == '_'))
+			*s = '_';
+}
+
+// watch-<date>-<time>-<mission>: by when it was watched, so the app's list sorts by it
+void watch_record_name(char *name, int size)
+{
+	struct tm *t = localtime(&Rec.started);
+	char mission[32];
+
+	snprintf(mission, sizeof(mission), "%s", Netgame.mission_name[0] ? Netgame.mission_name : Current_mission_filename);
+	clean_name(mission);
+	if (t)
+		snprintf(name, size, "watch-%04d%02d%02d-%02d%02d%02d-%s", t->tm_year + 1900, t->tm_mon + 1, t->tm_mday,
+			t->tm_hour, t->tm_min, t->tm_sec, mission);
+	else
+		snprintf(name, size, "watch-%s", mission);
+}
+
+// What the recording was, next to it (<name>.json): for the app's list of replays, without reading the recording
+void watch_record_done(const char *filename)
+{
+	ctl_buf b;
+	char path[PATH_MAX];
+	const char *base = strrchr(filename, '/');
+	PHYSFS_file *f;
+	int i, len;
+
+	base = base ? base + 1 : filename;
+	len = (int)strlen(filename);
+	if (len < 4 || len >= (int)sizeof(path))
+		return;
+	snprintf(path, sizeof(path), "%.*s.json", len - 4, filename);
+	b.n = 0;
+	b.s[0] = 0;
+	put(&b, "{\"v\":1,\"file\":");
+	put_str(&b, base, 200);
+	putf(&b, ",\"started\":%d", (int)Rec.started);
+	putf(&b, ",\"seconds\":%d", (int)((timer_query() - Rec.started_at) / F1_0));
+	put(&b, ",\"game\":");
+	put_str(&b, Netgame.game_name, NETGAME_NAME_LEN);
+	put(&b, ",\"mission\":");
+	put_str(&b, Netgame.mission_title, MISSION_NAME_LEN);
+	put(&b, ",\"mission_file\":");
+	put_str(&b, Netgame.mission_name, 8);
+	putf(&b, ",\"level\":%d", Rec.level);
+	putf(&b, ",\"last_level\":%d", Current_level_num);
+	putf(&b, ",\"mode\":%d", Netgame.gamemode);
+	putf(&b, ",\"teams\":%d", (Game_mode & GM_TEAM) ? 1 : 0);
+	// Who's in players may have left before it began: this many played together in it
+	putf(&b, ",\"pilots\":%d", Rec.most);
+	// Of them, the most at once who weren't bots (bot.h): 0 for a game only bots played
+	putf(&b, ",\"humans\":%d", Rec.humans);
+	put(&b, ",\"players\":[");
+	for (i = 0; i < N_players && i < MAX_PLAYERS; i++)
+	{
+		if (i)
+			put(&b, ",");
+		putf(&b, "{\"id\":%d,\"name\":", i);
+		put_str(&b, Players[i].callsign, CALLSIGN_LEN);
+		putf(&b, ",\"kills\":%d", Players[i].net_kills_total);
+		putf(&b, ",\"deaths\":%d", Players[i].net_killed_total);
+		putf(&b, ",\"team\":%d", (Game_mode & GM_TEAM) ? get_team(i) : -1);
+		putf(&b, ",\"color\":%d", (Game_mode & GM_TEAM) ? get_color_for_team(get_team(i)) : Netgame.players[i].color);
+		if (bot_is_pilot_bot(i))
+			put(&b, ",\"bot\":1");
+		put(&b, "}");
+	}
+	put(&b, "]");
+	f = PHYSFSX_openWriteBuffered(path);
+	if (!f)
+		return;
+	PHYSFS_write(f, b.s, 1, b.n);
+	// Each death in it, where it happened (heat_add): [level, x, y, z, segment, killer, killed], for heatmaps of where
+	// pilots die across games. Many, so not in the buffer.
+	PHYSFSX_printf(f, ",\"deaths\":[");
+	for (i = 0; i < Rec_deaths.n; i++)
+		PHYSFSX_printf(f, "%s[%d,%d,%d,%d,%d,%d,%d]", i ? "," : "", Rec_deaths.d[i].level, Rec_deaths.d[i].x,
+			Rec_deaths.d[i].y, Rec_deaths.d[i].z, Rec_deaths.d[i].seg, Rec_deaths.d[i].killer, Rec_deaths.d[i].killed);
+	PHYSFSX_printf(f, "]}\n");
+	PHYSFS_close(f);
+}
+
+// ----- Replaying -----
+
+int watch_replaying(void)
+{
+	return Replay.on;
+}
+
+int watch_replay_closing(void)
+{
+	return Replay.closing;
+}
+
+fix watch_replay_scale(fix frame_time)
+{
+	return Replay.on ? (fix)(frame_time * Replay.speed) : frame_time;
+}
+
+// The camera, made afresh for a level (loading one fills the object it is): where the pilots are, by the auto camera
+// The camera: Objects[0], which reading a frame keeps (newdemo.c, reset_objects(1)), at the start of the mine
+static void replay_make_camera(void)
+{
+	object *cam = &Objects[0];
+
+	cam->type = OBJ_PLAYER;
+	cam->id = Player_num;
+	cam->signature = REPLAY_CAMERA_SIG;
+	cam->render_type = RT_NONE;
+	cam->control_type = CT_NONE;
+	cam->movement_type = MT_NONE;
+	cam->flags = 0;
+	cam->size = Polygon_models[Player_ship->model_num].rad;
+	cam->segnum = 0;
+	compute_segment_center(&cam->pos, &Segments[0]);
+	cam->last_pos = cam->pos;
+	cam->orient = vmd_identity_matrix;
+	cam->mtype.phys_info.velocity = vmd_zero_vector;
+	cam->mtype.phys_info.rotvel = vmd_zero_vector;
+	Viewer = ConsoleObject = cam;
+	Players[Player_num].objnum = 0;
+	Last_pos = cam->pos;
+	Last_orient = cam->orient;
+}
+
+static void replay_place_camera(void)
+{
+	replay_make_camera();
+	Cams.level = -1; // dropped cameras were for the last level
+}
+
+// Each frame read: reading took every object out of the mine, the camera too (newdemo.c)
+void watch_replay_link_camera(void)
+{
+	int seg;
+
+	if (!Replay.on)
+		return;
+	if (Replay.placed_level != Current_level_num)
+	{
+		Replay.placed_level = Current_level_num;
+		replay_place_camera();
+	}
+	else if (Replay.have_cam && (ConsoleObject != &Objects[0] || Objects[0].signature != REPLAY_CAMERA_SIG))
+	{
+		// The same level set up again (going back to the recording's start does): the level's own player object took
+		// the camera's place, at the start, and with a recorded ship's signature, so playing on pulled the camera to
+		// that ship and back each frame (newdemo.c, interpolating). The camera again, where it was.
+		// Only a look ahead (paused) leaves the mine's object lists as they were: otherwise this frame emptied them
+		if (Newdemo_vcr_state == ND_STATE_PAUSED && Objects[0].segnum >= 0)
+			obj_unlink(0);
+		replay_make_camera();
+		Objects[0].pos = Objects[0].last_pos = Replay.cam.pos;
+		Objects[0].orient = Replay.cam.orient;
+		Objects[0].next = Objects[0].prev = Objects[0].segnum = -1;
+		seg = Replay.cam.segnum;
+		obj_link(0, seg < 0 || seg > Highest_segment_index ? 0 : seg);
+		Last_pos = Objects[0].pos;
+		Last_orient = Objects[0].orient;
+		Replay.cam = Objects[0];
+		return;
+	}
+	if (Newdemo_vcr_state == ND_STATE_PAUSED)
+		return; // a frame looked at ahead (interpolating) or none: the objects stayed in the mine
+	seg = Viewer->segnum;
+	if (seg < 0 || seg > Highest_segment_index)
+		seg = 0;
+	Viewer->next = Viewer->prev = Viewer->segnum = -1;
+	obj_link(Viewer - Objects, seg);
+	Replay.cam = *Viewer;
+	Replay.have_cam = 1;
+}
+
+// Which object is each pilot's ship, this frame (a recording has no player numbers, just ships)
+static void replay_pilots_ships(void)
+{
+	int i;
+
+	for (i = 0; i < MAX_PLAYERS; i++)
+		Players[i].objnum = -1;
+	for (i = 1; i <= Highest_object_index; i++)
+		if (Objects[i].type == OBJ_PLAYER && Objects[i].id < MAX_PLAYERS && Objects[i].id != Player_num)
+			Players[Objects[i].id].objnum = i;
+	Players[Player_num].objnum = ConsoleObject - Objects;
+	for (i = 0; i < MAX_PLAYERS; i++)
+		if (Players[i].flags & PLAYER_FLAGS_INVULNERABLE)
+			Players[i].invulnerable_time = GameTime64;
+}
+
+// Following a pilot: from their cockpit, or behind them (as watching does, gamecntl.c)
+static void replay_follow(void)
+{
+	int n = Players[Current_obs_player].objnum;
+	vms_vector pos;
+
+	if (n < 0 || n > Highest_object_index)
+		return; // between lives: the camera waits where it is
+	pos = Objects[n].pos;
+	if (Obs_at_distance)
+		vm_vec_scale_add2(&pos, &Objects[n].orient.fvec, -F1_0 * (PlayerCfg.ObsIncreaseThirdPersonDist[get_observer_game_mode()] ? 30 : 20));
+	ConsoleObject->orient = Objects[n].orient;
+	cam_move_to(&pos);
+}
+
+// The free camera, flown with the keys and the mouse: straight there, through nothing in the way, nothing to stop it
+static void replay_fly(void)
+{
+	vms_angvec a;
+	vms_vector pos = ConsoleObject->pos;
+
+	a.p = Controls.pitch_time / 2;
+	a.b = Controls.bank_time / 2;
+	a.h = Controls.heading_time / 2;
+	if (a.p || a.b || a.h)
+	{
+		vms_matrix turn, m;
+
+		vm_angles_2_matrix(&turn, &a);
+		vm_matrix_x_matrix(&m, &ConsoleObject->orient, &turn);
+		ConsoleObject->orient = m;
+		check_and_fix_matrix(&ConsoleObject->orient);
+	}
+	vm_vec_scale_add2(&pos, &ConsoleObject->orient.fvec, fixmul(REPLAY_FLY_SPEED, Controls.forward_thrust_time));
+	vm_vec_scale_add2(&pos, &ConsoleObject->orient.rvec, fixmul(REPLAY_FLY_SPEED, Controls.sideways_thrust_time));
+	vm_vec_scale_add2(&pos, &ConsoleObject->orient.uvec, fixmul(REPLAY_FLY_SPEED, Controls.vertical_thrust_time));
+	// In the mine, walls stop it, as they stop the camera watching (it flies as a ship there); outside it (the auto
+	// camera and orbiting can leave), it flies in freely
+	if (find_point_seg(&ConsoleObject->pos, ConsoleObject->segnum) >= 0 && !vm_vec_equal(&pos, &ConsoleObject->pos))
+	{
+		fvi_query fq;
+		fvi_info hit;
+
+		fq.p0 = &ConsoleObject->pos;
+		fq.p1 = &pos;
+		fq.startseg = find_point_seg(&ConsoleObject->pos, ConsoleObject->segnum);
+		fq.rad = REPLAY_CAMERA_RAD;
+		fq.thisobjnum = ConsoleObject - Objects;
+		fq.ignore_obj_list = NULL;
+		fq.flags = 0; // walls only
+		if (find_vector_intersection(&fq, &hit) == HIT_WALL)
+			pos = ConsoleObject->pos; // against a wall: no further that way
+	}
+	// Moving it also finds its segment again: going free from following puts it back where it was, segment and all
+	cam_move_to(&pos);
+}
+
+// After each frame played (game.c): the camera, wherever the app has it
+void watch_replay_frame(void)
+{
+	if (!Replay.on || !ConsoleObject)
+		return;
+	replay_pilots_ships();
+	if (is_observing_player())
+		replay_follow();
+	else if (!Auto.on)
+		replay_fly();
+}
+
+// The game's own playback keys would move it about behind the app's back: the app has pause, seek and speed
+int watch_replay_key(int key)
+{
+	if (!Replay.on)
+		return 0;
+	switch (key)
+	{
+		case KEY_ESC:
+		case KEY_PAUSE:
+		case KEY_UP:
+		case KEY_DOWN:
+		case KEY_LEFT:
+		case KEY_RIGHT:
+		case KEY_CTRLED + KEY_LEFT:
+		case KEY_CTRLED + KEY_RIGHT:
+		case KEY_SHIFTED + KEY_LEFT:
+		case KEY_SHIFTED + KEY_RIGHT:
+			return 1;
+	}
+	return 0;
+}
+
+// A line recorded for the app, as it was sent (kills, stats, chat). Its "game" is the replay's: going back, the app's
+// charts start over.
+static void replay_send_line(const char *s, int n)
+{
+	static char in[ND_WATCH_MAX + 1], out[ND_WATCH_MAX + 32];
+	const char *g;
+	int k, at;
+
+	if (!Ctl.open || n <= 0 || n > ND_WATCH_MAX)
+		return;
+	memcpy(in, s, n);
+	in[n] = 0;
+	if (in[0] != '{')
+		return;
+	// When it happened in the recording ("at", ms): lines come in bursts when going somewhere
+	at = (int)(((long long)newdemo_replay_time() * 1000) >> 16);
+	g = strstr(in, "\"game\":");
+	if (!g)
+		n = snprintf(out, sizeof(out), "{\"at\":%d,%s", at, in + 1);
+	else
+	{
+		k = (int)(g - in) + 7;
+		g = in + k;
+		while (*g == '-' || (*g >= '0' && *g <= '9'))
+			g++;
+		n = snprintf(out, sizeof(out), "{\"at\":%d,%.*s%d%s", at, k - 1, in + 1, Replay.game, g);
+	}
+	if (n > 0 && n < (int)sizeof(out))
+		sendto(Ctl.sock, out, n, 0, (struct sockaddr *)&Ctl.app, sizeof(Ctl.app));
+}
+
+static void replay_game(rbuf *r)
+{
+	int i, n;
+
+	if (r8(r) != 1)
+		return;
+	rstr(r, Netgame.game_name, sizeof(Netgame.game_name));
+	rstr(r, Netgame.mission_title, sizeof(Netgame.mission_title));
+	rstr(r, Netgame.mission_name, sizeof(Netgame.mission_name));
+	Netgame.gamemode = r8(r);
+	Netgame.KillGoal = r32(r);
+	Netgame.host_is_obs = r8(r);
+	Netgame.team_vector = r8(r);
+	rstr(r, Netgame.team_name[0], sizeof(Netgame.team_name[0]));
+	rstr(r, Netgame.team_name[1], sizeof(Netgame.team_name[1]));
+	Netgame.PacketsPerSec = r16(r);
+	n = r8(r);
+	for (i = 0; i < n; i++)
+	{
+		int c = r8(r);
+
+		if (i < MAX_PLAYERS)
+			Netgame.players[i].color = c;
+	}
+	// Which pilots are bots (bot.h: by their rank); a recording from before says nobody
+	n = r->at < r->n ? r8(r) : 0;
+	for (i = 0; i < MAX_PLAYERS; i++)
+		Netgame.players[i].rank = (n >> i) & 1 ? 0 : 1;
+}
+
+static void replay_pilots(rbuf *r)
+{
+	int i, k, n;
+
+	if (r8(r) != 1)
+		return;
+	n = r8(r);
+	if (n > OBSERVER_PLAYER_ID)
+		n = OBSERVER_PLAYER_ID; // the replay's own camera is that one
+	for (i = 0; i < n; i++)
+	{
+		player *p = &Players[i];
+
+		rstr(r, p->callsign, sizeof(p->callsign));
+		p->connected = r8(r);
+		p->shields = r32(r);
+		p->energy = r32(r);
+		p->flags = (uint)r32(r);
+		p->laser_level = r8(r);
+		p->primary_weapon = (sbyte)r8(r);
+		p->secondary_weapon = (sbyte)r8(r);
+		p->primary_weapon_flags = r8(r);
+		p->secondary_weapon_flags = r8(r);
+		for (k = 0; k < MAX_PRIMARY_WEAPONS; k++)
+			p->primary_ammo[k] = (ushort)r16(r);
+		for (k = 0; k < MAX_SECONDARY_WEAPONS; k++)
+			p->secondary_ammo[k] = (ushort)r16(r);
+		p->net_kills_total = r16(r);
+		p->net_killed_total = r16(r);
+		p->KillGoalCount = r16(r);
+		p->score = r32(r);
+	}
+	N_players = n;
+}
+
+// A sound where it was made, heard from wherever the camera is now
+static void replay_sound(rbuf *r)
+{
+	int sound = r16(r), on_object = r8(r), signature = r16(r), seg = r16(r), objnum = -1;
+	vms_vector pos;
+	fix max_volume, max_distance;
+
+	pos.x = r32(r);
+	pos.y = r32(r);
+	pos.z = r32(r);
+	max_volume = r32(r);
+	max_distance = r32(r);
+	if (on_object)
+		objnum = newdemo_find_object(signature);
+	if (objnum > 0)
+		digi_link_sound_to_object3(sound, objnum, 0, max_volume, max_distance, -1, -1);
+	else if (seg >= 0 && seg <= Highest_segment_index)
+		digi_link_sound_to_pos2(sound, seg, 0, &pos, 0, max_volume, max_distance);
+}
+
+// A kill read in a replay, for its deaths heatmap: where it was, from the line (recorded since it's had it), or where
+// the pilot's ship is as it's read (older recordings)
+static void heat_replay_kill(const unsigned char *data, int len)
+{
+	char line[ND_WATCH_MAX + 1];
+	const char *k;
+	vms_vector at;
+	int x, y, z, killed;
+
+	if (len <= 11 || len > ND_WATCH_MAX || strncmp((const char *)data, "{\"t\":\"kill\"", 11))
+		return;
+	memcpy(line, data, len);
+	line[len] = 0;
+	k = strstr(line, "\"pos\":[");
+	if (k && sscanf(k + 7, "%d,%d,%d", &x, &y, &z) == 3)
+	{
+		at.x = i2f(x);
+		at.y = i2f(y);
+		at.z = i2f(z);
+		heat_add_at(&at);
+		return;
+	}
+	k = strstr(line, "\"killed\":");
+	if (!k)
+		return;
+	killed = atoi(k + 9);
+	if (killed >= 0 && killed < MAX_PLAYERS && Players[killed].objnum >= 0 && Players[killed].objnum <= Highest_object_index)
+		heat_add_at(&Objects[Players[killed].objnum].pos);
+}
+
+void watch_replay_event(int what, const unsigned char *data, int len)
+{
+	rbuf r;
+
+	if (!Replay.on)
+		return;
+	if (what == NDW_LINE)
+		bot_dump_line(data, len);
+	r.b = data;
+	r.n = len;
+	r.at = 0;
+	switch (what)
+	{
+		case NDW_PILOTS:
+			replay_pilots(&r);
+			break;
+		case NDW_GAME:
+			replay_game(&r);
+			break;
+		case NDW_SOUND:
+			if (Newdemo_vcr_state == ND_STATE_PLAYBACK && !Replay.scanning)
+				replay_sound(&r);
+			break;
+		case NDW_LINE:
+			if (Replay.scanning)
+				break;
+			// Each kill, there or on the way somewhere
+			if (Newdemo_vcr_state == ND_STATE_PLAYBACK || Newdemo_vcr_state == ND_STATE_FASTFORWARD)
+				heat_replay_kill(data, len);
+			if (Newdemo_vcr_state != ND_STATE_PLAYBACK)
+			{
+				// Going somewhere (or a frame looked at ahead): the kills on the way, for the app's kill list; of
+				// the stats only the last, once there; no chat
+				if (len > 12 && len <= ND_WATCH_MAX && !strncmp((const char *)data, "{\"t\":\"stats\"", 12))
+				{
+					memcpy(Replay.stats, data, len);
+					Replay.stats_n = len;
+				}
+				else if (Newdemo_vcr_state == ND_STATE_FASTFORWARD && len > 11 && !strncmp((const char *)data, "{\"t\":\"kill\"", 11))
+					replay_send_line((const char *)data, len);
+				break;
+			}
+			replay_send_line((const char *)data, len);
+			break;
+	}
+}
+
+static void replay_seek(fix to)
+{
+	// Going back reads the recording from its start, which sets up the game afresh: the camera stays as it was
+	int obs = Current_obs_player, third = Obs_at_distance, autocam = Auto.on, level = Current_level_num;
+	vms_vector pos = ConsoleObject->pos;
+	vms_matrix orient = ConsoleObject->orient;
+
+	if (to < 0)
+		to = 0;
+	if (to > Replay.length)
+		to = Replay.length;
+	if (to < newdemo_replay_time() || Replay.peeked)
+		Replay.game++; // back (or from scrubbing, which reads from the start): the app's charts and kills start over
+	Replay.stats_n = 0;
+	newdemo_replay_seek(to, Replay.peeked);
+	Replay.peeked = 0;
+	if (Current_level_num == level)
+	{
+		ConsoleObject->orient = orient;
+		cam_move_to(&pos);
+	}
+	Current_obs_player = obs;
+	Obs_at_distance = third;
+	Auto.on = autocam;
+	if (Replay.stats_n)
+		replay_send_line(Replay.stats, Replay.stats_n);
+	Replay.stats_n = 0;
+	HUD_clear_messages();
+	ctl_send_state();
+}
+
+// Scrubbing (the app's replay bar, being dragged): straight to about there, for the picture (newdemo_replay_peek).
+// Letting go seeks, which reads it from the start and puts the rest right: the doors, the kills, the charts.
+static void replay_peek(fix to)
+{
+	int obs = Current_obs_player, third = Obs_at_distance, autocam = Auto.on, ok;
+
+	if (to < 0)
+		to = 0;
+	if (to > Replay.length)
+		to = Replay.length;
+	Replay.scanning = 1; // what's read on the way isn't for the app: the seek after sends it
+	ok = newdemo_replay_peek(to);
+	Replay.scanning = 0;
+	if (!ok)
+	{
+		replay_seek(to);
+		return;
+	}
+	Replay.peeked = 1;
+	Current_obs_player = obs;
+	Obs_at_distance = third;
+	Auto.on = autocam;
+	HUD_clear_messages();
+}
+
+static void replay_command(const char *cmd)
+{
+	if (!Game_wind || Newdemo_state != ND_STATE_PLAYBACK)
+		return;
+	if (!strcmp(cmd, "pause"))
+		Newdemo_vcr_state = ND_STATE_PAUSED;
+	else if (!strcmp(cmd, "play"))
+	{
+		if (newdemo_replay_at_end())
+			replay_seek(0); // from the start again
+		Newdemo_vcr_state = ND_STATE_PLAYBACK;
+	}
+	else if (!strncmp(cmd, "seek ", 5))
+		replay_seek((fix)(((long long)atoi(cmd + 5) << 16) / 1000));
+	else if (!strncmp(cmd, "peek ", 5))
+		replay_peek((fix)(((long long)atoi(cmd + 5) << 16) / 1000));
+	else if (!strncmp(cmd, "speed ", 6))
+	{
+		int pc = atoi(cmd + 6);
+
+		pc = pc < 10 ? 10 : pc > 800 ? 800 : pc;
+		Replay.speed = pc / 100.0;
+	}
+	else
+		return;
+	ctl_send_state();
+}
+
+// Opens the recording (-watch_demo) straight into the game, paused at nothing: returns 0 if it couldn't
+static int replay_start(void)
+{
+	memset(&Replay, 0, sizeof(Replay));
+	set_status("", "", "");
+	Replay.on = 1;
+	Replay.speed = 1;
+	Replay.placed_level = -1;
+	Replay.have_cam = 0;
+	Replay.game = 1;
+	Game_mode = GM_OBSERVER;
+	Viewer = ConsoleObject = &Objects[0];
+	newdemo_start_playback((char *)GameArg.MplWatchDemo);
+	if (Newdemo_state != ND_STATE_PLAYBACK || !Game_wind)
+	{
+		Replay.on = 0;
+		return 0;
+	}
+	if (bot_dumping())
+		bot_dump_replay(); // every frame to a file, for tool/botstats.py: quits when done
+	// How long it is: read it all once
+	Replay.scanning = 1;
+	newdemo_replay_seek(0x7fff0000, 0);
+	Replay.length = newdemo_replay_time();
+	newdemo_replay_seek(0, 0);
+	Replay.scanning = 0;
+	Newdemo_vcr_state = ND_STATE_PLAYBACK;
+	select_cockpit(CM_FULL_SCREEN);
+	auto_set(1); // every pilot in view, to start with
+	return 1;
 }
 
 #endif

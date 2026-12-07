@@ -1,5 +1,5 @@
 /*
- * DMDB, the Descent Mission Database (https://enspiar.com/dmdb): fetching a netgame's mission
+ * DMDB, the Descent Mission Database (https://descentmissiondb.com): fetching a netgame's mission
  * when the joining player doesn't have it.
  */
 
